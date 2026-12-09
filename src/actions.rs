@@ -1,0 +1,312 @@
+use std::time::Duration;
+
+use smithay::{
+    desktop::Window,
+    reexports::calloop::timer::{TimeoutAction, Timer},
+    utils::{Point, Rectangle},
+};
+
+use crate::{
+    config::{self, MOVE_STEP, RESIZE_STEP},
+    state::{Rayon, Switcher, WorkspaceIndicator},
+    window::WindowExt,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Direction {
+    pub const fn delta(self) -> (i32, i32) {
+        match self {
+            Self::Left => (-1, 0),
+            Self::Right => (1, 0),
+            Self::Up => (0, -1),
+            Self::Down => (0, 1),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Swallows a key without doing anything (used for releases of bound keys).
+    None,
+    SwitcherNext,
+    Close,
+    ToggleMaximize,
+    Minimize,
+    Move(Direction),
+    /// Grows or shrinks the window from its bottom-right corner.
+    Resize(Direction),
+    SwitchWorkspace(Direction),
+    MoveToWorkspace(Direction),
+    Spawn(&'static str),
+    Exit,
+    /// Switches to another virtual terminal (real session only).
+    SwitchVt(i32),
+}
+
+impl Action {
+    /// Whether holding the keybinding keeps repeating the action.
+    pub const fn repeats(self) -> bool {
+        matches!(self, Self::Move(_) | Self::Resize(_))
+    }
+}
+
+impl Rayon {
+    /// Repeats `action` at the keyboard repeat rate until `stop_key_repeat` is called.
+    pub fn start_key_repeat(&mut self, action: Action) {
+        self.stop_key_repeat();
+        let delay = Duration::from_millis(config::REPEAT_DELAY as u64);
+        let interval = Duration::from_millis(1000 / config::REPEAT_RATE.max(1) as u64);
+        let token =
+            self.loop_handle
+                .insert_source(Timer::from_duration(delay), move |_, _, state| {
+                    state.run_action(action);
+                    TimeoutAction::ToDuration(interval)
+                });
+        match token {
+            Ok(token) => self.key_repeat = Some(token),
+            Err(err) => tracing::warn!("failed to start key repeat: {}", err.error),
+        }
+    }
+
+    pub fn stop_key_repeat(&mut self) {
+        if let Some(token) = self.key_repeat.take() {
+            self.loop_handle.remove(token);
+        }
+    }
+
+    fn show_workspace_indicator(&mut self) {
+        if let Some(indicator) = self.workspace_indicator.take() {
+            self.loop_handle.remove(indicator.timer);
+        }
+        let timeout =
+            Timer::from_duration(Duration::from_millis(config::WORKSPACE_INDICATOR_TIMEOUT));
+        let token = self.loop_handle.insert_source(timeout, |_, _, state| {
+            if let Some(indicator) = &mut state.workspace_indicator {
+                indicator.expired = true;
+            }
+            state.update_workspace_indicator();
+            TimeoutAction::Drop
+        });
+        match token {
+            Ok(timer) => {
+                self.workspace_indicator = Some(WorkspaceIndicator {
+                    timer,
+                    expired: false,
+                })
+            }
+            Err(err) => tracing::warn!("failed to show workspace indicator: {}", err.error),
+        }
+        self.queue_redraw();
+    }
+
+    /// Hides the workspace indicator once its timeout has passed and Alt (held by
+    /// both workspace keybindings) is released.
+    pub fn update_workspace_indicator(&mut self) {
+        let Some(indicator) = &self.workspace_indicator else {
+            return;
+        };
+        let held = self.keyboard.modifier_state().alt;
+        if indicator.expired && !held {
+            // The timer has already fired and dropped itself.
+            self.workspace_indicator = None;
+            self.queue_redraw();
+        }
+    }
+
+    pub fn run_action(&mut self, action: Action) {
+        match action {
+            Action::None => {}
+            Action::SwitcherNext => self.switcher_next(),
+            Action::Close => {
+                if let Some(w) = self.focused_window() {
+                    w.close();
+                }
+            }
+            Action::ToggleMaximize => {
+                if let Some(w) = self.focused_window() {
+                    self.toggle_maximize(&w);
+                }
+            }
+            Action::Minimize => {
+                if let Some(w) = self.focused_window() {
+                    self.minimize(&w);
+                }
+            }
+            Action::Move(dir) => self.move_focused(dir),
+            Action::Resize(dir) => self.resize_focused(dir),
+            Action::SwitchWorkspace(dir) => {
+                let target = self.workspaces.neighbour(dir);
+                self.switch_workspace(target);
+            }
+            Action::MoveToWorkspace(dir) => self.move_focused_to_workspace(dir),
+            Action::Spawn(cmd) => self.spawn(cmd),
+            Action::Exit => self.loop_signal.stop(),
+            Action::SwitchVt(vt) => self.backend.change_vt(vt),
+        }
+    }
+
+    pub fn minimize(&mut self, window: &Window) {
+        if self.space.element_location(window).is_none() {
+            return;
+        }
+        let was_focused = self.focused_window().as_ref() == Some(window);
+        self.hide_window(window);
+        window.with_state(|s| s.minimized = true);
+        if was_focused {
+            self.focus_next_available();
+        }
+    }
+
+    pub fn set_fullscreen(&mut self, window: &Window, fullscreen: bool) {
+        if fullscreen == window.is_fullscreen() {
+            return;
+        }
+        if fullscreen {
+            let Some(current) = self.space.element_geometry(window) else {
+                return;
+            };
+            window.with_state(|s| s.fullscreen_saved = Some(current));
+            let area = self.output_area();
+            window.request_fullscreen(area, true);
+            self.move_window(window, area.loc);
+            self.focus_window(window);
+        } else if let Some(saved) = window.with_state(|s| s.fullscreen_saved.take()) {
+            window.request_fullscreen(saved, false);
+            if window.is_maximized() {
+                window.request_geometry(self.usable_area(), true);
+                self.move_window(window, self.usable_area().loc);
+            } else {
+                self.move_window(window, saved.loc);
+            }
+        }
+    }
+
+    pub fn toggle_maximize(&mut self, window: &Window) {
+        if window.is_fullscreen() {
+            return;
+        }
+        match window.with_state(|s| s.saved_geometry.take()) {
+            Some(saved) => {
+                window.request_geometry(saved, false);
+                self.move_window(window, saved.loc);
+            }
+            None => {
+                let Some(current) = self.space.element_geometry(window) else {
+                    return;
+                };
+                window.with_state(|s| s.saved_geometry = Some(current));
+                let area = self.usable_area();
+                window.request_geometry(area, true);
+                self.move_window(window, area.loc);
+            }
+        }
+    }
+
+    /// Drops the maximized state without changing the window's current geometry.
+    fn clear_maximized(&mut self, window: &Window) -> Rectangle<i32, smithay::utils::Logical> {
+        let geo = self.space.element_geometry(window).unwrap_or_default();
+        if window.with_state(|s| s.saved_geometry.take()).is_some() {
+            window.request_geometry(geo, false);
+        }
+        geo
+    }
+
+    fn move_focused(&mut self, dir: Direction) {
+        let Some(w) = self.focused_window().filter(|w| !w.is_fullscreen()) else {
+            return;
+        };
+        let geo = self.clear_maximized(&w);
+        let (dx, dy) = dir.delta();
+        let loc = geo.loc + Point::from((dx * MOVE_STEP, dy * MOVE_STEP));
+        self.move_window(&w, loc);
+    }
+
+    fn resize_focused(&mut self, dir: Direction) {
+        let Some(w) = self.focused_window().filter(|w| !w.is_fullscreen()) else {
+            return;
+        };
+        let mut geo = self.clear_maximized(&w);
+        let (dx, dy) = dir.delta();
+        let min = w.min_size();
+        geo.size.w = (geo.size.w + dx * RESIZE_STEP).max(min.w);
+        geo.size.h = (geo.size.h + dy * RESIZE_STEP).max(min.h);
+        w.request_geometry(geo, false);
+    }
+
+    pub fn switch_workspace(&mut self, target: usize) {
+        if target == self.workspaces.active_index() {
+            return;
+        }
+        self.switcher = None;
+        let visible: Vec<_> = self.space.elements().cloned().collect();
+        for w in &visible {
+            self.hide_window(w);
+        }
+        self.workspaces.set_active(target);
+        // Map least recently used first so the stacking order follows MRU order.
+        let windows: Vec<_> = self
+            .workspaces
+            .current()
+            .windows
+            .iter()
+            .rev()
+            .cloned()
+            .collect();
+        for w in windows.iter().filter(|w| !w.with_state(|s| s.minimized)) {
+            self.show_window(w);
+        }
+        self.focus_next_available();
+        self.show_workspace_indicator();
+    }
+
+    fn move_focused_to_workspace(&mut self, dir: Direction) {
+        let Some(w) = self.focused_window() else {
+            return;
+        };
+        let target = self.workspaces.neighbour(dir);
+        if target == self.workspaces.active_index() {
+            return;
+        }
+        self.hide_window(&w);
+        self.workspaces.current_mut().remove(&w);
+        self.workspaces.get_mut(target).windows.insert(0, w);
+        self.switch_workspace(target);
+    }
+
+    fn switcher_next(&mut self) {
+        match &mut self.switcher {
+            Some(switcher) => {
+                switcher.selected = (switcher.selected + 1) % switcher.windows.len();
+            }
+            None => {
+                let windows = self.workspaces.current().windows.clone();
+                if windows.is_empty() {
+                    return;
+                }
+                let selected = if windows.len() > 1 { 1 } else { 0 };
+                self.switcher = Some(Switcher { windows, selected });
+            }
+        }
+    }
+
+    /// Called when Alt is released: focuses the selected window.
+    pub fn switcher_finish(&mut self) {
+        let Some(switcher) = self.switcher.take() else {
+            return;
+        };
+        let Some(w) = switcher.windows.get(switcher.selected).cloned() else {
+            return;
+        };
+        if w.with_state(|s| s.minimized) {
+            self.show_window(&w);
+        }
+        self.focus_window(&w);
+    }
+}

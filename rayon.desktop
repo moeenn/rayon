@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Rayon
+Comment=A basic floating window manager for Wayland
+Exec=rayon
+Type=Application
+DesktopNames=rayon

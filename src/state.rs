@@ -1,0 +1,493 @@
+use std::{cell::RefCell, ffi::OsString, process::Stdio, sync::Arc, time::Instant};
+
+use smithay::{
+    backend::renderer::element::solid::SolidColorBuffer,
+    desktop::{PopupManager, Space, Window, find_popup_root_surface, layer_map_for_output},
+    input::{
+        Seat, SeatState,
+        keyboard::{KeyboardHandle, Keycode},
+        pointer::{CursorImageStatus, PointerHandle},
+    },
+    output::Output,
+    reexports::{
+        calloop::{
+            EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken,
+            generic::Generic,
+        },
+        wayland_server::{
+            Display, DisplayHandle,
+            backend::{ClientData, ClientId, DisconnectReason},
+            protocol::wl_surface::WlSurface,
+        },
+    },
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
+    wayland::{
+        compositor::{CompositorClientState, CompositorState},
+        dmabuf::DmabufState,
+        output::OutputManagerState,
+        seat::WaylandFocus,
+        selection::{
+            data_device::DataDeviceState, primary_selection::PrimarySelectionState,
+            wlr_data_control::DataControlState,
+        },
+        session_lock::{LockSurface, SessionLockManagerState},
+        shell::{
+            wlr_layer::WlrLayerShellState,
+            xdg::{XdgShellState, decoration::XdgDecorationState},
+        },
+        shm::ShmState,
+        socket::ListeningSocketSource,
+        xwayland_shell::XWaylandShellState,
+    },
+    xwayland::{X11Wm, XWayland, XWaylandEvent},
+};
+
+use crate::{
+    backend::Backend,
+    config,
+    focus::KeyboardFocusTarget,
+    grabs::Edges,
+    handlers::{gamma::GammaState, screencopy::PendingCopy},
+    render::{
+        SwitcherCache,
+        cursor::{DefaultCursor, ResizeCursors},
+        shaders::Shaders,
+        text::TextRenderer,
+    },
+    spawn::spawn,
+    window::WindowExt,
+    workspace::Workspaces,
+};
+
+pub struct Rayon {
+    pub start_time: Instant,
+    pub display_handle: DisplayHandle,
+    pub loop_handle: LoopHandle<'static, Rayon>,
+    pub loop_signal: LoopSignal,
+    pub socket_name: OsString,
+    pub backend: Backend,
+
+    pub compositor_state: CompositorState,
+    pub xdg_shell_state: XdgShellState,
+    pub xdg_decoration_state: XdgDecorationState,
+    pub layer_shell_state: WlrLayerShellState,
+    pub session_lock_state: SessionLockManagerState,
+    pub xwayland_shell_state: XWaylandShellState,
+    pub shm_state: ShmState,
+    pub dmabuf_state: DmabufState,
+    pub output_manager_state: OutputManagerState,
+    pub seat_state: SeatState<Rayon>,
+    pub data_device_state: DataDeviceState,
+    pub primary_selection_state: PrimarySelectionState,
+    pub data_control_state: DataControlState,
+    pub gamma_state: GammaState,
+    pub popups: PopupManager,
+
+    pub seat: Seat<Self>,
+    pub keyboard: KeyboardHandle<Self>,
+    pub pointer: PointerHandle<Self>,
+    pub space: Space<Window>,
+    pub workspaces: Workspaces,
+    /// Toplevels that have not committed a buffer yet and so cannot be placed.
+    pub pending_windows: Vec<Window>,
+    pub switcher: Option<Switcher>,
+    /// Keys whose press triggered a keybinding; their release is swallowed too.
+    pub suppressed_keys: Vec<Keycode>,
+    /// Timer repeating a held move/resize keybinding.
+    pub key_repeat: Option<RegistrationToken>,
+    pub workspace_indicator: Option<WorkspaceIndicator>,
+    pub lock: LockState,
+    /// Last known usable area, to notice when layer-shell exclusive zones change.
+    pub last_usable_area: Rectangle<i32, Logical>,
+
+    pub xwm: Option<X11Wm>,
+    pub xdisplay: Option<u32>,
+    /// Startup commands run once XWayland is ready (or failed), only in a real session.
+    pub pending_startup_commands: bool,
+
+    pub cursor_status: CursorImageStatus,
+    pub default_cursor: DefaultCursor,
+    pub resize_cursors: ResizeCursors,
+    /// Set while the pointer is over (or dragging) a window edge: shows a resize
+    /// cursor in place of whatever the client asked for.
+    pub cursor_override: Option<Edges>,
+    pub shaders: Option<Shaders>,
+    pub text: RefCell<TextRenderer>,
+    pub switcher_cache: RefCell<Option<SwitcherCache>>,
+    pub lock_background: RefCell<SolidColorBuffer>,
+    pub pending_screencopies: Vec<PendingCopy>,
+}
+
+/// Alt-Tab state while Alt is held.
+#[derive(Debug)]
+pub struct Switcher {
+    pub windows: Vec<Window>,
+    pub selected: usize,
+}
+
+/// The workspace grid shown after switching workspaces.
+#[derive(Debug)]
+pub struct WorkspaceIndicator {
+    pub timer: RegistrationToken,
+    /// The minimum display time has passed; it hides once the keys are released.
+    pub expired: bool,
+}
+
+#[derive(Debug, Default)]
+pub enum LockState {
+    #[default]
+    Unlocked,
+    /// Locked; holds the lock client's surface once it has created one.
+    Locked(Option<LockSurface>),
+}
+
+impl LockState {
+    pub fn is_locked(&self) -> bool {
+        matches!(self, Self::Locked(_))
+    }
+
+    pub fn surface(&self) -> Option<&LockSurface> {
+        match self {
+            Self::Locked(surface) => surface.as_ref(),
+            Self::Unlocked => None,
+        }
+    }
+}
+
+impl Rayon {
+    pub fn new(event_loop: &mut EventLoop<'static, Self>, display: Display<Self>) -> Self {
+        let dh = display.handle();
+
+        let compositor_state = CompositorState::new::<Self>(&dh);
+        let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        let xdg_decoration_state = XdgDecorationState::new::<Self>(&dh);
+        let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
+        let session_lock_state = SessionLockManagerState::new::<Self, _>(&dh, |_| true);
+        let xwayland_shell_state = XWaylandShellState::new::<Self>(&dh);
+        let shm_state = ShmState::new::<Self>(&dh, vec![]);
+        let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
+        let mut seat_state = SeatState::new();
+        let data_device_state = DataDeviceState::new::<Self>(&dh);
+        let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
+        let data_control_state =
+            DataControlState::new::<Self, _>(&dh, Some(&primary_selection_state), |_| true);
+        let gamma_state = GammaState::new(&dh);
+        crate::handlers::screencopy::init(&dh);
+
+        let mut seat = seat_state.new_wl_seat(&dh, "seat0");
+        let keyboard = seat
+            .add_keyboard(
+                Default::default(),
+                config::REPEAT_DELAY,
+                config::REPEAT_RATE,
+            )
+            .expect("failed to initialize keyboard");
+        let pointer = seat.add_pointer();
+
+        let socket_name = Self::init_wayland_listener(display, event_loop);
+        let default_cursor = DefaultCursor::load();
+        let resize_cursors = ResizeCursors::load(&default_cursor);
+
+        Self {
+            start_time: Instant::now(),
+            display_handle: dh,
+            loop_handle: event_loop.handle(),
+            loop_signal: event_loop.get_signal(),
+            socket_name,
+            backend: Backend::None,
+            compositor_state,
+            xdg_shell_state,
+            xdg_decoration_state,
+            layer_shell_state,
+            session_lock_state,
+            xwayland_shell_state,
+            shm_state,
+            dmabuf_state: DmabufState::new(),
+            output_manager_state,
+            seat_state,
+            data_device_state,
+            primary_selection_state,
+            data_control_state,
+            gamma_state,
+            popups: PopupManager::default(),
+            seat,
+            keyboard,
+            pointer,
+            space: Space::default(),
+            workspaces: Workspaces::new(config::WORKSPACE_COLUMNS, config::WORKSPACE_ROWS),
+            pending_windows: Vec::new(),
+            switcher: None,
+            suppressed_keys: Vec::new(),
+            key_repeat: None,
+            workspace_indicator: None,
+            lock: LockState::Unlocked,
+            last_usable_area: Rectangle::default(),
+            xwm: None,
+            xdisplay: None,
+            pending_startup_commands: false,
+            cursor_status: CursorImageStatus::default_named(),
+            default_cursor,
+            resize_cursors,
+            cursor_override: None,
+            shaders: None,
+            text: RefCell::new(TextRenderer::new()),
+            switcher_cache: RefCell::new(None),
+            lock_background: RefCell::new(SolidColorBuffer::default()),
+            pending_screencopies: Vec::new(),
+        }
+    }
+
+    fn init_wayland_listener(display: Display<Self>, event_loop: &mut EventLoop<Self>) -> OsString {
+        let listening_socket =
+            ListeningSocketSource::new_auto().expect("failed to create wayland socket");
+        let socket_name = listening_socket.socket_name().to_os_string();
+        let handle = event_loop.handle();
+
+        handle
+            .insert_source(listening_socket, move |client_stream, _, state| {
+                if let Err(err) = state
+                    .display_handle
+                    .insert_client(client_stream, Arc::new(ClientState::default()))
+                {
+                    tracing::warn!("failed to insert client: {err}");
+                }
+            })
+            .expect("failed to init wayland listener");
+
+        handle
+            .insert_source(
+                Generic::new(display, Interest::READ, Mode::Level),
+                |_, display, state| {
+                    // Safety: the display is never dropped while the source is alive.
+                    unsafe {
+                        if let Err(err) = display.get_mut().dispatch_clients(state) {
+                            tracing::warn!("failed to dispatch clients: {err}");
+                        }
+                    }
+                    Ok(PostAction::Continue)
+                },
+            )
+            .expect("failed to init wayland display source");
+
+        socket_name
+    }
+
+    pub fn start_xwayland(&mut self) {
+        let result = XWayland::spawn(
+            &self.display_handle,
+            None,
+            std::iter::empty::<(String, String)>(),
+            true,
+            Stdio::null(),
+            Stdio::null(),
+            |_| (),
+        );
+        let (xwayland, client) = match result {
+            Ok(x) => x,
+            Err(err) => {
+                tracing::error!("failed to start XWayland: {err}");
+                self.run_startup_commands();
+                return;
+            }
+        };
+
+        let inserted =
+            self.loop_handle
+                .insert_source(xwayland, move |event, _, state| match event {
+                    XWaylandEvent::Ready {
+                        x11_socket,
+                        display_number,
+                    } => {
+                        match X11Wm::start_wm(state.loop_handle.clone(), x11_socket, client.clone())
+                        {
+                            Ok(wm) => state.xwm = Some(wm),
+                            Err(err) => {
+                                tracing::error!("failed to start the X11 window manager: {err}")
+                            }
+                        }
+                        state.xdisplay = Some(display_number);
+                        tracing::info!("XWayland ready on DISPLAY=:{display_number}");
+                        state.run_startup_commands();
+                    }
+                    XWaylandEvent::Error => {
+                        tracing::error!("XWayland exited during startup");
+                        state.run_startup_commands();
+                    }
+                });
+        if let Err(err) = inserted {
+            tracing::error!("failed to watch XWayland: {}", err.error);
+        }
+    }
+
+    fn run_startup_commands(&mut self) {
+        if std::mem::take(&mut self.pending_startup_commands) {
+            for cmd in config::STARTUP_COMMANDS {
+                self.spawn(cmd);
+            }
+        }
+    }
+
+    pub fn spawn(&self, cmd: &str) {
+        spawn(cmd, &self.socket_name, self.xdisplay);
+    }
+
+    pub fn output(&self) -> Option<&Output> {
+        self.space.outputs().next()
+    }
+
+    pub fn output_area(&self) -> Rectangle<i32, Logical> {
+        self.output()
+            .and_then(|o| self.space.output_geometry(o))
+            .unwrap_or_default()
+    }
+
+    /// Area of the output windows may occupy: the output minus layer-shell exclusive zones.
+    pub fn usable_area(&self) -> Rectangle<i32, Logical> {
+        let Some(output) = self.output() else {
+            return Rectangle::default();
+        };
+        let output_loc = self.output_area().loc;
+        let mut zone = layer_map_for_output(output).non_exclusive_zone();
+        zone.loc += output_loc;
+        zone
+    }
+
+    pub fn focused_window(&self) -> Option<Window> {
+        let focus = self.keyboard.current_focus()?;
+        self.window_for_focus(&focus)
+    }
+
+    /// The window a focus target belongs to; popups resolve to their parent window.
+    pub fn window_for_focus(&self, target: &KeyboardFocusTarget) -> Option<Window> {
+        match target {
+            KeyboardFocusTarget::Window(w) => Some(w.clone()),
+            KeyboardFocusTarget::Popup(popup) => {
+                let root = find_popup_root_surface(popup).ok()?;
+                self.window_for_surface(&root)
+            }
+            KeyboardFocusTarget::Surface(_) => None,
+        }
+    }
+
+    pub fn set_keyboard_focus(&mut self, target: Option<KeyboardFocusTarget>) {
+        let serial = SERIAL_COUNTER.next_serial();
+        self.keyboard.clone().set_focus(self, target, serial);
+    }
+
+    /// Gives keyboard focus to `window`, raises it and marks it most recently used.
+    pub fn focus_window(&mut self, window: &Window) {
+        self.space.raise_element(window, true);
+        if let Some(x) = window.x11_surface()
+            && let Some(xwm) = self.xwm.as_mut()
+        {
+            let _ = xwm.raise_window(x);
+        }
+        self.workspaces.current_mut().touch(window);
+        if !self.lock.is_locked() {
+            self.set_keyboard_focus(Some(window.clone().into()));
+        }
+    }
+
+    /// Focuses the most recently used visible window on the current workspace, if any.
+    pub fn focus_next_available(&mut self) {
+        if self.lock.is_locked() {
+            return;
+        }
+        let next = self
+            .workspaces
+            .current()
+            .windows
+            .iter()
+            .find(|w| !w.with_state(|s| s.minimized))
+            .cloned();
+        match next {
+            Some(w) => self.focus_window(&w),
+            None => self.set_keyboard_focus(None),
+        }
+    }
+
+    /// Puts a freshly created window on screen, centred in the usable area.
+    pub fn place_new_window(&mut self, window: Window) {
+        let area = self.usable_area();
+        let size = window.geometry().size;
+        let loc = Point::from((
+            area.loc.x + ((area.size.w - size.w) / 2).max(0),
+            area.loc.y + ((area.size.h - size.h) / 2).max(0),
+        ));
+        self.workspaces
+            .current_mut()
+            .windows
+            .insert(0, window.clone());
+        self.move_window(&window, loc);
+        self.focus_window(&window);
+    }
+
+    /// Moves a mapped window, keeping X11 clients informed of their position.
+    pub fn move_window(&mut self, window: &Window, loc: Point<i32, Logical>) {
+        window.with_state(|s| s.location = loc);
+        self.space.map_element(window.clone(), loc, false);
+        if let Some(x) = window.x11_surface() {
+            let _ = x.configure(Rectangle::new(loc, window.geometry().size));
+        }
+    }
+
+    /// Hides a window without forgetting where it was.
+    pub fn hide_window(&mut self, window: &Window) {
+        if let Some(loc) = self.space.element_location(window) {
+            window.with_state(|s| s.location = loc);
+        }
+        self.space.unmap_elem(window);
+    }
+
+    /// Maps a hidden window back at its remembered location.
+    pub fn show_window(&mut self, window: &Window) {
+        let loc = window.with_state(|s| {
+            s.minimized = false;
+            s.location
+        });
+        self.space.map_element(window.clone(), loc, false);
+    }
+
+    /// Forgets a window that has been destroyed or unmapped by its client.
+    pub fn remove_window(&mut self, window: &Window) {
+        let was_focused = self.focused_window().as_ref() == Some(window);
+        self.pending_windows.retain(|w| w != window);
+        self.workspaces.remove(window);
+        self.space.unmap_elem(window);
+        if let Some(switcher) = &mut self.switcher {
+            switcher.windows.retain(|w| w != window);
+            if switcher.windows.is_empty() {
+                self.switcher = None;
+            } else {
+                switcher.selected %= switcher.windows.len();
+            }
+        }
+        if was_focused {
+            self.focus_next_available();
+        }
+    }
+
+    pub fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {
+        self.workspaces
+            .all_windows()
+            .chain(self.pending_windows.iter())
+            .chain(self.space.elements())
+            .find(|w| w.wl_surface().as_deref() == Some(surface))
+            .cloned()
+    }
+
+    /// Asks the backend for another frame soon.
+    pub fn queue_redraw(&mut self) {
+        crate::backend::queue_redraw(self);
+    }
+}
+
+#[derive(Default)]
+pub struct ClientState {
+    pub compositor_state: CompositorClientState,
+}
+
+impl ClientData for ClientState {
+    fn initialized(&self, _client_id: ClientId) {}
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+}
