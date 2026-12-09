@@ -1388,6 +1388,7 @@ name = "rayon"
 version = "0.1.0"
 dependencies = [
  "cosmic-text",
+ "libc",
  "smithay",
  "tracing",
  "tracing-subscriber",

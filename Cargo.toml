@@ -15,6 +15,7 @@ tracing = { version = "0.1", features = ["release_max_level_info"] }
 # No `env-filter`: it pulls in the regex engine. RUST_LOG is parsed as `Targets` instead.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "ansi", "tracing-log"] }
 xcursor = "0.3.12"
+libc = "0.2"
 
 [dependencies.smithay]
 version = "0.7.0"

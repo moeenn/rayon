@@ -232,14 +232,14 @@ fn decoration_style(window: &Window, active: bool) -> Option<DecorationStyle> {
         );
         return menu.then_some(DecorationStyle::MENU);
     }
-    // Clients drawing their own decorations keep their own corners and shadows.
-    let own_decorations = window.draws_own_decorations();
+    // Client-side decorations are rounded too; the rounding clips away anything drawn
+    // outside the window geometry, so they get our shadow in place of their own.
     Some(DecorationStyle {
         active,
         border: true,
-        rounded: !own_decorations,
+        rounded: true,
         // Like labwc, maximized windows cast no shadow.
-        shadow: !own_decorations && !window.is_maximized(),
+        shadow: !window.is_maximized(),
     })
 }
 

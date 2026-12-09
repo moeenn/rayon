@@ -66,5 +66,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     state.start_xwayland();
 
     event_loop.run(None, &mut state, |_| {})?;
+
+    // Release DRM and the seat before the session's other processes go away.
+    drop(state);
+    drop(event_loop);
+    if !nested {
+        terminate_session_children();
+    }
     Ok(())
+}
+
+/// Sends SIGTERM to Xwayland and everything we spawned. Left running, they keep the logind
+/// session alive after logout and the login manager never gets the VT back.
+fn terminate_session_children() {
+    // SAFETY: plain libc calls. Children share our process group unless they left it themselves;
+    // only signal the group when we lead it, so a parent like `cargo run` is never hit.
+    unsafe {
+        if libc::getpgrp() != libc::getpid() {
+            return;
+        }
+        libc::signal(libc::SIGTERM, libc::SIG_IGN);
+        libc::kill(0, libc::SIGTERM);
+    }
 }

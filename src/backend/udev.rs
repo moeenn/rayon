@@ -16,7 +16,10 @@ use smithay::{
         egl::{EGLContext, EGLDisplay},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{ImportDma, gles::GlesRenderer},
-        session::{Event as SessionEvent, Session, libseat::LibSeatSession},
+        session::{
+            Event as SessionEvent, Session,
+            libseat::{LibSeatSession, LibSeatSessionNotifier},
+        },
         udev::{all_gpus, primary_gpu},
     },
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
@@ -84,7 +87,7 @@ pub fn run(
     event_loop: &mut EventLoop<'static, Rayon>,
     state: &mut Rayon,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (mut session, session_notifier) = LibSeatSession::new()?;
+    let (mut session, session_notifier) = open_session()?;
 
     let gpu = primary_gpu(session.seat())?
         .or_else(|| all_gpus(session.seat()).ok()?.into_iter().next())
@@ -253,6 +256,25 @@ pub fn run(
     });
     schedule_render(state);
     Ok(())
+}
+
+/// Prefers logind over seatd: login managers like SDDM track the session through logind, and
+/// only then does the VT get handed back to the greeter cleanly on logout.
+fn open_session() -> Result<(LibSeatSession, LibSeatSessionNotifier), Box<dyn std::error::Error>> {
+    if std::env::var_os("LIBSEAT_BACKEND").is_some() {
+        return Ok(LibSeatSession::new()?);
+    }
+    // SAFETY: called during startup, before any other thread exists.
+    unsafe { std::env::set_var("LIBSEAT_BACKEND", "logind") };
+    let result = LibSeatSession::new();
+    unsafe { std::env::remove_var("LIBSEAT_BACKEND") };
+    match result {
+        Ok(session) => Ok(session),
+        Err(err) => {
+            tracing::info!("logind seat unavailable ({err}), falling back to libseat's default");
+            Ok(LibSeatSession::new()?)
+        }
+    }
 }
 
 fn configure_input_device(device: &mut smithay::reexports::input::Device) {

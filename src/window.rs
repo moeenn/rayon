@@ -2,10 +2,7 @@ use std::cell::RefCell;
 
 use smithay::{
     desktop::{Window, WindowSurface},
-    reexports::wayland_protocols::xdg::{
-        decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
-        shell::server::xdg_toplevel,
-    },
+    reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
     utils::{Logical, Point, Rectangle, Size},
     wayland::{compositor::with_states, shell::xdg::SurfaceCachedState},
 };
@@ -31,8 +28,6 @@ pub trait WindowExt {
     fn with_state<T>(&self, f: impl FnOnce(&mut WindowState) -> T) -> T;
     fn is_maximized(&self) -> bool;
     fn is_fullscreen(&self) -> bool;
-    /// Whether the client draws its own title bar, corners and shadow.
-    fn draws_own_decorations(&self) -> bool;
     /// Whether the compositor draws rounded corners, a border and a shadow for this window.
     fn is_decorated(&self) -> bool;
     fn title(&self) -> String;
@@ -61,16 +56,6 @@ impl WindowExt for Window {
 
     fn is_fullscreen(&self) -> bool {
         self.with_state(|s| s.fullscreen_saved.is_some())
-    }
-
-    fn draws_own_decorations(&self) -> bool {
-        match self.underlying_surface() {
-            // Clients that accepted server-side decorations have it in their acked state.
-            WindowSurface::Wayland(t) => {
-                t.current_state().decoration_mode != Some(DecorationMode::ServerSide)
-            }
-            WindowSurface::X11(x) => x.is_decorated(),
-        }
     }
 
     fn is_decorated(&self) -> bool {
