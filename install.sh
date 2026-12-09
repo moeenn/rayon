@@ -8,7 +8,7 @@ SESSION_DIR="${SESSION_DIR:-/usr/share/wayland-sessions}"
 cd "$(dirname "$0")"
 
 echo "==> Building"
-cargo build --release
+cargo build --release --no-default-features
 
 echo "==> Installing rayon to $PREFIX/bin"
 sudo install -Dm755 target/release/rayon "$PREFIX/bin/rayon"

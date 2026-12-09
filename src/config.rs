@@ -59,6 +59,7 @@ pub const STARTUP_COMMANDS: &[&str] = &[
     "mako >/dev/null 2>&1",
     "thunar --daemon",
     "foot --server",
+    "waybar",
 ];
 
 // Modifier bit flags used in the keybinding table.

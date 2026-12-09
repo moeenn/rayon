@@ -1,4 +1,5 @@
 pub mod udev;
+#[cfg(feature = "nested")]
 pub mod winit;
 
 use std::time::Duration;
@@ -15,6 +16,7 @@ use crate::state::Rayon;
 pub enum Backend {
     /// Placeholder while a backend's data is temporarily taken out of the state.
     None,
+    #[cfg(feature = "nested")]
     Winit(winit::WinitData),
     Udev(udev::UdevData),
 }
@@ -22,6 +24,7 @@ pub enum Backend {
 impl Backend {
     pub fn renderer(&mut self) -> Option<&mut GlesRenderer> {
         match self {
+            #[cfg(feature = "nested")]
             Self::Winit(data) => Some(data.backend.renderer()),
             Self::Udev(data) => Some(&mut data.renderer),
             Self::None => None,

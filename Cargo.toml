@@ -3,10 +3,17 @@ name = "rayon"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["nested"]
+# The `--nested` winit backend, for development. install.sh builds without it.
+nested = ["smithay/backend_winit"]
+
 [dependencies]
 cosmic-text = "0.19.0"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# Compile out debug!/trace! callsites (ours and smithay's) in release builds.
+tracing = { version = "0.1", features = ["release_max_level_info"] }
+# No `env-filter`: it pulls in the regex engine. RUST_LOG is parsed as `Targets` instead.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "ansi", "tracing-log"] }
 xcursor = "0.3.12"
 
 [dependencies.smithay]
@@ -16,7 +23,6 @@ features = [
     "wayland_frontend",
     "desktop",
     "renderer_gl",
-    "backend_winit",
     "backend_drm",
     "backend_gbm",
     "backend_egl",
@@ -26,3 +32,10 @@ features = [
     "use_system_lib",
     "xwayland",
 ]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

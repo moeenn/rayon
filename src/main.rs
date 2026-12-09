@@ -22,10 +22,14 @@ const USAGE: &str = "usage: rayon [--nested]
 Without arguments Rayon starts a full session on the current TTY.";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
+    use tracing_subscriber::{filter::Targets, prelude::*};
+    let filter: Targets = std::env::var("RUST_LOG")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| Targets::new().with_default(tracing::Level::INFO));
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer())
+        .with(filter)
         .init();
 
     let mut nested = false;
@@ -45,7 +49,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut state = Rayon::new(&mut event_loop, display);
 
     if nested {
+        #[cfg(feature = "nested")]
         backend::winit::run(&mut event_loop, &mut state)?;
+        #[cfg(not(feature = "nested"))]
+        return Err("built without the `nested` feature".into());
     } else {
         backend::udev::run(&mut event_loop, &mut state)?;
         state.pending_startup_commands = true;
