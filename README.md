@@ -85,7 +85,7 @@ The `--nested` backend sits behind the default `nested` Cargo feature. `install.
     - `XF86_MonBrightnessDown`: execute `brightnessctl set 10%-`
 
 
-## Revisions
+## Revisions-1
 
 - Invert scroll direction, use natural scrolling
 - when user presses and holds `Ctrl+ArrowKey`, the window should keep moving until keys are released
@@ -96,3 +96,7 @@ The `--nested` backend sits behind the default `nested` Cargo feature. `install.
 - set default window move / resize distance to 20px
 - if window as a titlebar, allow dragging window by mouse left-click + drag
 - allow resizing windows using mouse. when hovering over the window border (+ & - 5 pixels), show resize cursor
+
+## Revisions-2
+
+- when user scrolls using mouse / touchpad, allow vertical & horizontal scrolling on window under the cursor, without selecting window

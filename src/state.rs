@@ -54,7 +54,7 @@ use crate::{
         shaders::Shaders,
         text::TextRenderer,
     },
-    spawn::spawn,
+    spawn::{run, spawn},
     window::WindowExt,
     workspace::Workspaces,
 };
@@ -321,6 +321,16 @@ impl Rayon {
 
     fn run_startup_commands(&mut self) {
         if std::mem::take(&mut self.pending_startup_commands) {
+            // D-Bus-activated services (portals, notification daemons) get their environment
+            // from systemd, not from us. Export it first, then restart the portal in case it
+            // was activated earlier with a stale or missing environment.
+            run(
+                "dbus-update-activation-environment --systemd \
+                 WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE \
+                 && systemctl --user try-restart xdg-desktop-portal.service",
+                &self.socket_name,
+                self.xdisplay,
+            );
             for cmd in config::STARTUP_COMMANDS {
                 self.spawn(cmd);
             }

@@ -228,6 +228,15 @@ impl Rayon {
         }
 
         let pointer = self.pointer.clone();
+        // Scroll goes to whatever is under the cursor now, without focusing it, even if
+        // the stack changed (workspace switch, raise, new window) since the last motion.
+        if !pointer.is_grabbed() {
+            let pos = pointer.current_location();
+            let under = self.pointer_focus_at(pos).map(|(s, _)| s);
+            if under != pointer.current_focus() {
+                self.on_pointer_motion(pos, event.time_msec());
+            }
+        }
         pointer.axis(self, frame);
         pointer.frame(self);
     }
