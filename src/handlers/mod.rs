@@ -11,7 +11,7 @@ use std::os::fd::OwnedFd;
 use smithay::{
     backend::{allocator::dmabuf::Dmabuf, renderer::ImportDma},
     delegate_data_control, delegate_data_device, delegate_dmabuf, delegate_output,
-    delegate_primary_selection, delegate_seat,
+    delegate_primary_selection, delegate_seat, delegate_xdg_foreign,
     input::{Seat, SeatHandler, SeatState, pointer::CursorImageStatus},
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
     wayland::{
@@ -29,6 +29,7 @@ use smithay::{
             },
             wlr_data_control::{DataControlHandler, DataControlState},
         },
+        xdg_foreign::{XdgForeignHandler, XdgForeignState},
     },
 };
 
@@ -158,3 +159,13 @@ impl DmabufHandler for Rayon {
 }
 
 delegate_dmabuf!(Rayon);
+
+/// Lets clients name each other's windows as dialog parents, e.g. GTK apps passing their
+/// window to a portal. libportal never sends the request if exporting the handle fails.
+impl XdgForeignHandler for Rayon {
+    fn xdg_foreign_state(&mut self) -> &mut XdgForeignState {
+        &mut self.xdg_foreign_state
+    }
+}
+
+delegate_xdg_foreign!(Rayon);

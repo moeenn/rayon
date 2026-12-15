@@ -37,6 +37,7 @@ use smithay::{
         },
         shm::ShmState,
         socket::ListeningSocketSource,
+        xdg_foreign::XdgForeignState,
         xwayland_shell::XWaylandShellState,
     },
     xwayland::{X11Wm, XWayland, XWaylandEvent},
@@ -80,6 +81,7 @@ pub struct Rayon {
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
     pub data_control_state: DataControlState,
+    pub xdg_foreign_state: XdgForeignState,
     pub gamma_state: GammaState,
     pub popups: PopupManager,
 
@@ -171,6 +173,7 @@ impl Rayon {
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
         let data_control_state =
             DataControlState::new::<Self, _>(&dh, Some(&primary_selection_state), |_| true);
+        let xdg_foreign_state = XdgForeignState::new::<Self>(&dh);
         let gamma_state = GammaState::new(&dh);
         crate::handlers::screencopy::init(&dh);
 
@@ -208,6 +211,7 @@ impl Rayon {
             data_device_state,
             primary_selection_state,
             data_control_state,
+            xdg_foreign_state,
             gamma_state,
             popups: PopupManager::default(),
             seat,
