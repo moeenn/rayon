@@ -235,10 +235,10 @@ impl Rayon {
             config::rgba(config::BACKGROUND_COLOR, 1.0),
         )?;
 
-        // GL reads rows bottom-up, so the requested region is mirrored vertically.
+        // Smithay's projection already accounts for GL's bottom-up origin, so rows are top-down.
         let region = copy.region;
         let src = Rectangle::<i32, BufferCoords>::new(
-            (region.loc.x, size.h - region.loc.y - region.size.h).into(),
+            (region.loc.x, region.loc.y).into(),
             (region.size.w, region.size.h).into(),
         );
         let mapping = renderer.copy_framebuffer(&target, src, Fourcc::Abgr8888)?;
@@ -264,8 +264,7 @@ impl Rayon {
             // Safety: bounds were checked against the pool length above.
             let dst = unsafe { std::slice::from_raw_parts_mut(ptr.add(offset), stride * h) };
             for y in 0..h {
-                let src_y = h - 1 - y;
-                let src_row = &pixels[src_y * w * 4..(src_y + 1) * w * 4];
+                let src_row = &pixels[y * w * 4..(y + 1) * w * 4];
                 let dst_row = &mut dst[y * stride..y * stride + w * 4];
                 for (s, d) in src_row
                     .as_chunks::<4>()
