@@ -4,7 +4,7 @@ use smithay::input::keyboard::keysyms as k;
 
 use crate::actions::{Action, Direction};
 
-pub const BORDER_RADIUS: f32 = 6.0;
+pub const BORDER_RADIUS: f32 = 8.0;
 pub const BORDER_WIDTH: i32 = 0;
 pub const ACTIVE_BORDER_COLOR: u32 = 0x285577;
 pub const INACTIVE_BORDER_COLOR: u32 = 0x323232;
