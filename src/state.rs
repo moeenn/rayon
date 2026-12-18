@@ -48,7 +48,9 @@ use crate::{
     config,
     focus::KeyboardFocusTarget,
     grabs::Edges,
-    handlers::{gamma::GammaState, screencopy::PendingCopy},
+    handlers::{
+        foreign_toplevel::ForeignToplevelState, gamma::GammaState, screencopy::PendingCopy,
+    },
     render::{
         SwitcherCache,
         cursor::{DefaultCursor, ResizeCursors},
@@ -83,6 +85,7 @@ pub struct Rayon {
     pub data_control_state: DataControlState,
     pub xdg_foreign_state: XdgForeignState,
     pub gamma_state: GammaState,
+    pub foreign_toplevel_state: ForeignToplevelState,
     pub popups: PopupManager,
 
     pub seat: Seat<Self>,
@@ -175,6 +178,7 @@ impl Rayon {
             DataControlState::new::<Self, _>(&dh, Some(&primary_selection_state), |_| true);
         let xdg_foreign_state = XdgForeignState::new::<Self>(&dh);
         let gamma_state = GammaState::new(&dh);
+        let foreign_toplevel_state = ForeignToplevelState::new::<Self>(&dh);
         crate::handlers::screencopy::init(&dh);
 
         let mut seat = seat_state.new_wl_seat(&dh, "seat0");
@@ -213,6 +217,7 @@ impl Rayon {
             data_control_state,
             xdg_foreign_state,
             gamma_state,
+            foreign_toplevel_state,
             popups: PopupManager::default(),
             seat,
             keyboard,
@@ -392,6 +397,7 @@ impl Rayon {
     pub fn set_keyboard_focus(&mut self, target: Option<KeyboardFocusTarget>) {
         let serial = SERIAL_COUNTER.next_serial();
         self.keyboard.clone().set_focus(self, target, serial);
+        self.sync_foreign_toplevels();
     }
 
     /// Gives keyboard focus to `window`, raises it and marks it most recently used.
@@ -449,6 +455,7 @@ impl Rayon {
         if let Some(x) = window.x11_surface() {
             let _ = x.configure(Rectangle::new(loc, window.geometry().size));
         }
+        self.sync_foreign_toplevels();
     }
 
     /// Hides a window without forgetting where it was.
@@ -457,6 +464,7 @@ impl Rayon {
             window.with_state(|s| s.location = loc);
         }
         self.space.unmap_elem(window);
+        self.sync_foreign_toplevels();
     }
 
     /// Maps a hidden window back at its remembered location.
@@ -466,6 +474,7 @@ impl Rayon {
             s.location
         });
         self.space.map_element(window.clone(), loc, false);
+        self.sync_foreign_toplevels();
     }
 
     /// Forgets a window that has been destroyed or unmapped by its client.
@@ -485,6 +494,7 @@ impl Rayon {
         if was_focused {
             self.focus_next_available();
         }
+        self.sync_foreign_toplevels();
     }
 
     pub fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {

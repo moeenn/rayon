@@ -1,4 +1,5 @@
 mod compositor;
+pub mod foreign_toplevel;
 pub mod gamma;
 mod layer_shell;
 pub mod screencopy;

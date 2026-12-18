@@ -31,6 +31,7 @@ pub trait WindowExt {
     /// Whether the compositor draws rounded corners, a border and a shadow for this window.
     fn is_decorated(&self) -> bool;
     fn title(&self) -> String;
+    fn app_id(&self) -> String;
     fn min_size(&self) -> Size<i32, Logical>;
     /// The client's maximum size; 0 in a dimension means unbounded.
     fn max_size(&self) -> Size<i32, Logical>;
@@ -82,6 +83,23 @@ impl WindowExt for Window {
             WindowSurface::X11(x) => {
                 let title = x.title();
                 if title.is_empty() { x.class() } else { title }
+            }
+        }
+    }
+
+    fn app_id(&self) -> String {
+        match self.underlying_surface() {
+            WindowSurface::Wayland(t) => with_states(t.wl_surface(), |states| {
+                states
+                    .data_map
+                    .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+                    .and_then(|data| data.lock().ok())
+                    .and_then(|data| data.app_id.clone())
+                    .unwrap_or_default()
+            }),
+            WindowSurface::X11(x) => {
+                let class = x.class();
+                if class.is_empty() { x.instance() } else { class }
             }
         }
     }

@@ -72,6 +72,13 @@ impl Workspaces {
         &mut self.list[index]
     }
 
+    /// Index of the workspace that holds `window`, if any.
+    pub fn index_of(&self, window: &Window) -> Option<usize> {
+        self.list
+            .iter()
+            .position(|ws| ws.windows.iter().any(|w| w == window))
+    }
+
     /// The workspace next to the active one in `dir`, wrapping around at the grid edges.
     pub fn neighbour(&self, dir: Direction) -> usize {
         let (dx, dy) = dir.delta();

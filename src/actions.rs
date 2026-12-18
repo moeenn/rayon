@@ -162,6 +162,7 @@ impl Rayon {
         if was_focused {
             self.focus_next_available();
         }
+        self.sync_foreign_toplevels();
     }
 
     pub fn set_fullscreen(&mut self, window: &Window, fullscreen: bool) {
@@ -186,6 +187,7 @@ impl Rayon {
                 self.move_window(window, saved.loc);
             }
         }
+        self.sync_foreign_toplevels();
     }
 
     pub fn toggle_maximize(&mut self, window: &Window) {
@@ -207,6 +209,7 @@ impl Rayon {
                 self.move_window(window, area.loc);
             }
         }
+        self.sync_foreign_toplevels();
     }
 
     /// Drops the maximized state without changing the window's current geometry.
@@ -215,6 +218,7 @@ impl Rayon {
         if window.with_state(|s| s.saved_geometry.take()).is_some() {
             window.request_geometry(geo, false);
         }
+        self.sync_foreign_toplevels();
         geo
     }
 

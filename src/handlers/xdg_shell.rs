@@ -165,6 +165,14 @@ impl XdgShellHandler for Rayon {
             self.minimize(&window);
         }
     }
+
+    fn title_changed(&mut self, _surface: ToplevelSurface) {
+        self.sync_foreign_toplevels();
+    }
+
+    fn app_id_changed(&mut self, _surface: ToplevelSurface) {
+        self.sync_foreign_toplevels();
+    }
 }
 
 impl Rayon {
