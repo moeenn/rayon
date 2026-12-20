@@ -157,8 +157,9 @@ impl Rayon {
             return;
         }
         let was_focused = self.focused_window().as_ref() == Some(window);
-        self.hide_window(window);
+        // Mark it first so the taskbar never sees it as merely unmapped.
         window.with_state(|s| s.minimized = true);
+        self.hide_window(window);
         if was_focused {
             self.focus_next_available();
         }

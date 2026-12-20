@@ -60,8 +60,13 @@ impl XwmHandler for Rayon {
             tracing::warn!("failed to map X11 window: {err}");
             return;
         }
+        // Clients may ask for fullscreen through `_NET_WM_STATE` before mapping.
+        let wants_fullscreen = surface.is_fullscreen();
         let window = Window::new_x11_window(surface);
-        self.place_new_window(window);
+        self.place_new_window(window.clone());
+        if wants_fullscreen {
+            self.set_fullscreen(&window, true);
+        }
     }
 
     fn mapped_override_redirect_window(&mut self, _xwm: XwmId, surface: X11Surface) {

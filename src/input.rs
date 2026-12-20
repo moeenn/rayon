@@ -230,11 +230,22 @@ impl Rayon {
         let pointer = self.pointer.clone();
         // Scroll goes to whatever is under the cursor now, without focusing it, even if
         // the stack changed (workspace switch, raise, new window) since the last motion.
+        // Resize edges don't swallow it: scrollbars usually sit right on a window's edge,
+        // and the resize cursor still wins over whatever cursor the client sets.
         if !pointer.is_grabbed() {
             let pos = pointer.current_location();
-            let under = self.pointer_focus_at(pos).map(|(s, _)| s);
-            if under != pointer.current_focus() {
-                self.on_pointer_motion(pos, event.time_msec());
+            self.pointer_focus_at(pos);
+            let under = self.surface_under(pos);
+            if under.as_ref().map(|(s, _)| s) != pointer.current_focus().as_ref() {
+                pointer.motion(
+                    self,
+                    under,
+                    &MotionEvent {
+                        location: pos,
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time: event.time_msec(),
+                    },
+                );
             }
         }
         pointer.axis(self, frame);

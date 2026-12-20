@@ -7,6 +7,7 @@
 use smithay::{
     desktop::Window,
     output::Output,
+    utils::Rectangle,
     reexports::wayland_server::{
         Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, backend::ClientId,
     },
@@ -108,21 +109,41 @@ impl Rayon {
             .into_iter()
             .map(|window| {
                 let mapped = self.space.element_location(&window).is_some();
+                let minimized = window.with_state(|s| s.minimized);
+                // Taskbars only list toplevels on their own output, so minimized windows
+                // of the current workspace keep the outputs of where they were last shown.
+                let listed = mapped
+                    || (minimized && self.workspaces.current().windows.contains(&window));
                 let outputs = if mapped {
-                    let mut outputs = self.space.outputs_for_element(&window);
-                    if outputs.is_empty() {
-                        outputs = self.space.outputs().cloned().collect();
-                    }
-                    outputs
+                    self.space.outputs_for_element(&window)
+                } else if listed {
+                    let last = Rectangle::new(
+                        window.with_state(|s| s.location),
+                        window.geometry().size,
+                    );
+                    self.space
+                        .outputs()
+                        .filter(|o| {
+                            self.space
+                                .output_geometry(o)
+                                .is_some_and(|geo| geo.overlaps(last))
+                        })
+                        .cloned()
+                        .collect()
                 } else {
                     Vec::new()
+                };
+                let outputs = if outputs.is_empty() && listed {
+                    self.space.outputs().cloned().collect()
+                } else {
+                    outputs
                 };
 
                 let mut states = Vec::new();
                 if window.is_maximized() {
                     states.push(STATE_MAXIMIZED);
                 }
-                if window.with_state(|s| s.minimized) {
+                if minimized {
                     states.push(STATE_MINIMIZED);
                 }
                 if focused.as_ref() == Some(&window) {
