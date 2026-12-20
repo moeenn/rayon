@@ -5,7 +5,7 @@ pub mod rounded;
 pub mod shaders;
 pub mod text;
 
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::Arc};
 
 use smithay::{
     backend::{
@@ -29,9 +29,10 @@ use smithay::{
     xwayland::xwm::WmWindowType,
 };
 
-use self::{cursor::DefaultCursor, rounded::RoundedSurfaceElement, shaders::Shaders};
+use self::{cursor::CursorImage, rounded::RoundedSurfaceElement, shaders::Shaders};
 use crate::{
     config::{self, rgba, rgba8},
+    icon::Icon,
     state::Rayon,
     window::WindowExt,
 };
@@ -243,9 +244,9 @@ fn decoration_style(window: &Window, active: bool) -> Option<DecorationStyle> {
     })
 }
 
-/// Cached rasterized switcher text, keyed by its contents.
+/// Cached rasterized switcher rows, keyed by their titles, icon ids and selected row.
 pub struct SwitcherCache {
-    key: (Vec<String>, usize),
+    key: (Vec<(String, u64)>, usize),
     buffer: MemoryRenderBuffer,
 }
 
@@ -458,10 +459,8 @@ impl Rayon {
         scale: Scale<f64>,
     ) -> Vec<RayonElement> {
         let pos = self.pointer.current_location() - output_geo.loc.to_f64();
-        if let Some(cursor) = self
-            .cursor_override
-            .and_then(|edges| self.resize_cursors.get(edges))
-        {
+        if let Some(edges) = self.cursor_override {
+            let cursor = self.cursors.get(edges.cursor_icon());
             return image_cursor_elements(renderer, cursor, pos, scale);
         }
         match &self.cursor_status {
@@ -487,7 +486,13 @@ impl Rayon {
                 .map(RayonElement::from)
                 .collect()
             }
-            _ => image_cursor_elements(renderer, &self.default_cursor, pos, scale),
+            CursorImageStatus::Named(icon) => {
+                image_cursor_elements(renderer, self.cursors.get(*icon), pos, scale)
+            }
+            // The client's cursor surface has been destroyed.
+            CursorImageStatus::Surface(_) => {
+                image_cursor_elements(renderer, self.cursors.default(), pos, scale)
+            }
         }
     }
 
@@ -555,13 +560,17 @@ impl Rayon {
             return Vec::new();
         };
 
-        let titles: Vec<String> = switcher.windows.iter().map(|w| w.title()).collect();
+        let rows: Vec<(String, Option<Arc<Icon>>)> = switcher
+            .windows
+            .iter()
+            .map(|w| (w.title(), w.icon()))
+            .collect();
         let pad = config::SWITCHER_PADDING;
         let row_h = config::SWITCHER_ROW_HEIGHT;
         let max_rows = ((output_geo.size.h - 2 * pad) / row_h).max(1) as usize;
         // Scroll so the selection is always visible.
         let first = switcher.selected.saturating_sub(max_rows - 1);
-        let visible = titles.len().min(max_rows);
+        let visible = rows.len().min(max_rows);
         let width = config::SWITCHER_WIDTH.min(output_geo.size.w);
         let height = visible as i32 * row_h + 2 * pad;
         let area = Rectangle::new(
@@ -573,15 +582,18 @@ impl Rayon {
             (width, height).into(),
         );
 
+        let rows = &rows[first..first + visible];
         let key = (
-            titles[first..first + visible].to_vec(),
+            rows.iter()
+                .map(|(title, icon)| (title.clone(), icon.as_ref().map_or(0, |i| i.id)))
+                .collect(),
             switcher.selected - first,
         );
         let mut cache = self.switcher_cache.borrow_mut();
         let cache = match &mut *cache {
             Some(c) if c.key == key => c,
             slot => {
-                let buffer = self.render_switcher_text(&key.0, key.1, width, height);
+                let buffer = self.render_switcher_rows(rows, key.1, width, height);
                 slot.insert(SwitcherCache { key, buffer })
             }
         };
@@ -629,9 +641,9 @@ impl Rayon {
         elements
     }
 
-    fn render_switcher_text(
+    fn render_switcher_rows(
         &self,
-        titles: &[String],
+        rows: &[(String, Option<Arc<Icon>>)],
         selected: usize,
         width: i32,
         height: i32,
@@ -643,10 +655,16 @@ impl Rayon {
         // Font sizes are in points; convert at 96 DPI.
         let size_px = config::SWITCHER_FONT_SIZE * 96.0 / 72.0;
         let line_h = (size_px * 1.4).ceil();
-        let text_x = pad + config::SWITCHER_TEXT_INSET;
+        let icon_size = config::SWITCHER_ICON_SIZE;
+        let icon_x = pad + config::SWITCHER_TEXT_INSET;
+        let text_x = icon_x + icon_size + config::SWITCHER_TEXT_INSET;
 
         let mut text = self.text.borrow_mut();
-        for (i, title) in titles.iter().enumerate() {
+        for (i, (title, icon)) in rows.iter().enumerate() {
+            if let Some(icon) = icon {
+                let y = pad + i as i32 * row_h + (row_h - icon_size) / 2;
+                blit_icon(&mut pixels, stride, icon_x, y, icon);
+            }
             let color = if i == selected {
                 config::SWITCHER_SELECTED_FG
             } else {
@@ -658,7 +676,7 @@ impl Rayon {
                 stride,
                 text_x,
                 y,
-                width - 2 * text_x,
+                width - text_x - pad - config::SWITCHER_TEXT_INSET,
                 title,
                 config::SWITCHER_FONT,
                 size_px,
@@ -678,10 +696,24 @@ impl Rayon {
     }
 }
 
+/// Copies `icon` into a `stride`-wide ARGB8888 buffer with its top-left at `(x, y)`,
+/// clipped to the buffer. The buffer is still transparent there, so no blending is needed.
+fn blit_icon(pixels: &mut [u8], stride: usize, x: i32, y: i32, icon: &Icon) {
+    let size = config::SWITCHER_ICON_SIZE as usize;
+    let rows = pixels.len() / stride;
+    let (x, y) = (x.max(0) as usize, y.max(0) as usize);
+    let width = size.min((stride / 4).saturating_sub(x));
+    for row in 0..size.min(rows.saturating_sub(y)) {
+        let dst = (y + row) * stride + x * 4;
+        let src = row * size * 4;
+        pixels[dst..dst + width * 4].copy_from_slice(&icon.pixels[src..src + width * 4]);
+    }
+}
+
 /// A compositor-provided cursor image with its hotspot at `pos`.
 fn image_cursor_elements(
     renderer: &mut GlesRenderer,
-    cursor: &DefaultCursor,
+    cursor: &CursorImage,
     pos: Point<f64, Logical>,
     scale: Scale<f64>,
 ) -> Vec<RayonElement> {

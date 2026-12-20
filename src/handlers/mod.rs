@@ -4,7 +4,9 @@ pub mod gamma;
 mod layer_shell;
 pub mod screencopy;
 mod session_lock;
+mod xdg_activation;
 mod xdg_shell;
+mod xdg_toplevel_icon;
 mod xwayland;
 
 use std::os::fd::OwnedFd;
@@ -12,7 +14,7 @@ use std::os::fd::OwnedFd;
 use smithay::{
     backend::{allocator::dmabuf::Dmabuf, renderer::ImportDma},
     delegate_data_control, delegate_data_device, delegate_dmabuf, delegate_output,
-    delegate_primary_selection, delegate_seat, delegate_xdg_foreign,
+    delegate_cursor_shape, delegate_primary_selection, delegate_seat, delegate_xdg_foreign,
     input::{Seat, SeatHandler, SeatState, pointer::CursorImageStatus},
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
     wayland::{
@@ -30,6 +32,7 @@ use smithay::{
             },
             wlr_data_control::{DataControlHandler, DataControlState},
         },
+        tablet_manager::TabletSeatHandler,
         xdg_foreign::{XdgForeignHandler, XdgForeignState},
     },
 };
@@ -67,10 +70,17 @@ impl SeatHandler for Rayon {
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
         self.cursor_status = image;
+        self.queue_redraw();
     }
 }
 
 delegate_seat!(Rayon);
+
+/// Required by cursor-shape-v1, which also serves tablet tools; we have no tablet support.
+impl TabletSeatHandler for Rayon {}
+
+// Clients pick cursors by name and the compositor draws them from the theme.
+delegate_cursor_shape!(Rayon);
 
 /// Clipboard contents are bridged between Wayland and X11 clients.
 impl SelectionHandler for Rayon {

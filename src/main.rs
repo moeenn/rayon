@@ -4,6 +4,7 @@ mod config;
 mod focus;
 mod grabs;
 mod handlers;
+mod icon;
 mod input;
 mod render;
 mod spawn;

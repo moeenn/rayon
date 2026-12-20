@@ -43,8 +43,10 @@ pub const SWITCHER_SELECTED_BG: u32 = 0x285577;
 pub const SWITCHER_SELECTED_FG: u32 = 0xffffff;
 pub const SWITCHER_PADDING: i32 = 8;
 pub const SWITCHER_ROW_HEIGHT: i32 = 28;
-/// Horizontal space between a row's edge and its text.
+/// Horizontal space between a row's edge, its window icon and its title.
 pub const SWITCHER_TEXT_INSET: i32 = 10;
+/// Edge length of window icons in the switcher; clients are asked for icons this size.
+pub const SWITCHER_ICON_SIZE: i32 = 20;
 
 // The workspace indicator shown while switching workspaces uses the switcher's colors.
 pub const WORKSPACE_INDICATOR_CELL_WIDTH: i32 = 48;

@@ -1,10 +1,10 @@
 use smithay::{
     desktop::Window,
     input::pointer::{
-        AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent,
-        GesturePinchEndEvent, GesturePinchUpdateEvent, GestureSwipeBeginEvent,
-        GestureSwipeEndEvent, GestureSwipeUpdateEvent, GrabStartData, MotionEvent, PointerGrab,
-        PointerInnerHandle, RelativeMotionEvent,
+        AxisFrame, ButtonEvent, CursorIcon, GestureHoldBeginEvent, GestureHoldEndEvent,
+        GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
+        GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, GrabStartData,
+        MotionEvent, PointerGrab, PointerInnerHandle, RelativeMotionEvent,
     },
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
@@ -31,17 +31,6 @@ impl Edges {
     pub const BOTTOM_LEFT: Self = Self(2 | 4);
     pub const BOTTOM_RIGHT: Self = Self(2 | 8);
 
-    pub const ALL: [Self; 8] = [
-        Self::TOP,
-        Self::BOTTOM,
-        Self::LEFT,
-        Self::RIGHT,
-        Self::TOP_LEFT,
-        Self::TOP_RIGHT,
-        Self::BOTTOM_LEFT,
-        Self::BOTTOM_RIGHT,
-    ];
-
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
@@ -54,18 +43,18 @@ impl Edges {
         self.0 == 0
     }
 
-    /// Cursor names to look up in the theme, CSS name first, then the legacy X11 name.
-    pub fn cursor_names(self) -> &'static [&'static str] {
+    /// The cursor shown while hovering over or dragging these edges.
+    pub fn cursor_icon(self) -> CursorIcon {
         match self {
-            Self::TOP => &["n-resize", "top_side"],
-            Self::BOTTOM => &["s-resize", "bottom_side"],
-            Self::LEFT => &["w-resize", "left_side"],
-            Self::RIGHT => &["e-resize", "right_side"],
-            Self::TOP_LEFT => &["nw-resize", "top_left_corner"],
-            Self::TOP_RIGHT => &["ne-resize", "top_right_corner"],
-            Self::BOTTOM_LEFT => &["sw-resize", "bottom_left_corner"],
-            Self::BOTTOM_RIGHT => &["se-resize", "bottom_right_corner"],
-            _ => &["default", "left_ptr"],
+            Self::TOP => CursorIcon::NResize,
+            Self::BOTTOM => CursorIcon::SResize,
+            Self::LEFT => CursorIcon::WResize,
+            Self::RIGHT => CursorIcon::EResize,
+            Self::TOP_LEFT => CursorIcon::NwResize,
+            Self::TOP_RIGHT => CursorIcon::NeResize,
+            Self::BOTTOM_LEFT => CursorIcon::SwResize,
+            Self::BOTTOM_RIGHT => CursorIcon::SeResize,
+            _ => CursorIcon::Default,
         }
     }
 }

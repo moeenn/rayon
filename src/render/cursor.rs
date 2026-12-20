@@ -1,38 +1,106 @@
 use smithay::{
     backend::{allocator::Fourcc, renderer::element::memory::MemoryRenderBuffer},
+    input::pointer::CursorIcon,
     utils::{Logical, Point, Transform},
 };
+use xcursor::CursorTheme;
 
-use crate::grabs::Edges;
+/// Every shape a client can ask for through cursor-shape-v1.
+const SHAPES: [CursorIcon; 36] = [
+    CursorIcon::Default,
+    CursorIcon::ContextMenu,
+    CursorIcon::Help,
+    CursorIcon::Pointer,
+    CursorIcon::Progress,
+    CursorIcon::Wait,
+    CursorIcon::Cell,
+    CursorIcon::Crosshair,
+    CursorIcon::Text,
+    CursorIcon::VerticalText,
+    CursorIcon::Alias,
+    CursorIcon::Copy,
+    CursorIcon::Move,
+    CursorIcon::NoDrop,
+    CursorIcon::NotAllowed,
+    CursorIcon::Grab,
+    CursorIcon::Grabbing,
+    CursorIcon::EResize,
+    CursorIcon::NResize,
+    CursorIcon::NeResize,
+    CursorIcon::NwResize,
+    CursorIcon::SResize,
+    CursorIcon::SeResize,
+    CursorIcon::SwResize,
+    CursorIcon::WResize,
+    CursorIcon::EwResize,
+    CursorIcon::NsResize,
+    CursorIcon::NeswResize,
+    CursorIcon::NwseResize,
+    CursorIcon::ColResize,
+    CursorIcon::RowResize,
+    CursorIcon::AllScroll,
+    CursorIcon::ZoomIn,
+    CursorIcon::ZoomOut,
+    CursorIcon::DndAsk,
+    CursorIcon::AllResize,
+];
 
-/// The default pointer image, used when no client has set a cursor surface.
+/// A compositor-drawn pointer image.
 #[derive(Clone)]
-pub struct DefaultCursor {
+pub struct CursorImage {
     pub buffer: MemoryRenderBuffer,
     pub hotspot: Point<i32, Logical>,
 }
 
-impl DefaultCursor {
-    pub fn load() -> Self {
-        Self::named(&["left_ptr", "default"]).unwrap_or_else(|| {
-            tracing::warn!("cursor theme not found, using fallback cursor");
-            Self::fallback()
-        })
-    }
+/// Every cursor shape in the user's theme, loaded up front so switching shapes never
+/// touches the disk.
+pub struct Cursors {
+    images: Vec<(CursorIcon, CursorImage)>,
+    default: CursorImage,
+}
 
-    /// Loads the first of `names` found in the user's cursor theme.
-    pub fn named(names: &[&str]) -> Option<Self> {
-        let theme = std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "default".into());
+impl Cursors {
+    pub fn load() -> Self {
+        let theme_name = std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "default".into());
         let size = std::env::var("XCURSOR_SIZE")
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(24u32);
-        Self::from_theme(&theme, size, names)
+        let theme = CursorTheme::load(&theme_name);
+
+        let images: Vec<_> = SHAPES
+            .iter()
+            .filter_map(|&icon| Some((icon, CursorImage::from_theme(&theme, size, icon)?)))
+            .collect();
+        let default = match images.iter().find(|(icon, _)| *icon == CursorIcon::Default) {
+            Some((_, image)) => image.clone(),
+            None => {
+                tracing::warn!("cursor theme not found, using fallback cursor");
+                CursorImage::fallback()
+            }
+        };
+        Self { images, default }
     }
 
-    fn from_theme(theme: &str, size: u32, names: &[&str]) -> Option<Self> {
-        let theme = xcursor::CursorTheme::load(theme);
-        let path = names.iter().find_map(|name| theme.load_icon(name))?;
+    /// The image for `icon`, or the default arrow if the theme lacks it.
+    pub fn get(&self, icon: CursorIcon) -> &CursorImage {
+        self.images
+            .iter()
+            .find(|(i, _)| *i == icon)
+            .map_or(&self.default, |(_, image)| image)
+    }
+
+    pub fn default(&self) -> &CursorImage {
+        &self.default
+    }
+}
+
+impl CursorImage {
+    /// Loads `icon` by its CSS name, falling back to the legacy X11 names.
+    fn from_theme(theme: &CursorTheme, size: u32, icon: CursorIcon) -> Option<Self> {
+        let path = std::iter::once(icon.name())
+            .chain(icon.alt_names().iter().copied())
+            .find_map(|name| theme.load_icon(name))?;
         let data = std::fs::read(path).ok()?;
         let images = xcursor::parser::parse_xcursor(&data)?;
         let image = images
@@ -80,28 +148,5 @@ impl DefaultCursor {
             buffer,
             hotspot: (0, 0).into(),
         }
-    }
-}
-
-/// Cursors shown while hovering over or dragging a window edge.
-pub struct ResizeCursors(Vec<(Edges, DefaultCursor)>);
-
-impl ResizeCursors {
-    /// Edges missing from the theme use `fallback`.
-    pub fn load(fallback: &DefaultCursor) -> Self {
-        Self(
-            Edges::ALL
-                .iter()
-                .map(|&edges| {
-                    let cursor = DefaultCursor::named(edges.cursor_names())
-                        .unwrap_or_else(|| fallback.clone());
-                    (edges, cursor)
-                })
-                .collect(),
-        )
-    }
-
-    pub fn get(&self, edges: Edges) -> Option<&DefaultCursor> {
-        self.0.iter().find(|(e, _)| *e == edges).map(|(_, c)| c)
     }
 }

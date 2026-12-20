@@ -23,6 +23,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
+        cursor_shape::CursorShapeManagerState,
         dmabuf::DmabufState,
         output::OutputManagerState,
         seat::WaylandFocus,
@@ -37,7 +38,9 @@ use smithay::{
         },
         shm::ShmState,
         socket::ListeningSocketSource,
+        xdg_activation::XdgActivationState,
         xdg_foreign::XdgForeignState,
+        xdg_toplevel_icon::XdgToplevelIconManager,
         xwayland_shell::XWaylandShellState,
     },
     xwayland::{X11Wm, XWayland, XWaylandEvent},
@@ -51,12 +54,7 @@ use crate::{
     handlers::{
         foreign_toplevel::ForeignToplevelState, gamma::GammaState, screencopy::PendingCopy,
     },
-    render::{
-        SwitcherCache,
-        cursor::{DefaultCursor, ResizeCursors},
-        shaders::Shaders,
-        text::TextRenderer,
-    },
+    render::{SwitcherCache, cursor::Cursors, shaders::Shaders, text::TextRenderer},
     spawn::{run, spawn},
     window::WindowExt,
     workspace::Workspaces,
@@ -84,6 +82,9 @@ pub struct Rayon {
     pub primary_selection_state: PrimarySelectionState,
     pub data_control_state: DataControlState,
     pub xdg_foreign_state: XdgForeignState,
+    pub xdg_activation_state: XdgActivationState,
+    pub cursor_shape_state: CursorShapeManagerState,
+    pub xdg_toplevel_icon_manager: XdgToplevelIconManager,
     pub gamma_state: GammaState,
     pub foreign_toplevel_state: ForeignToplevelState,
     pub popups: PopupManager,
@@ -111,8 +112,7 @@ pub struct Rayon {
     pub pending_startup_commands: bool,
 
     pub cursor_status: CursorImageStatus,
-    pub default_cursor: DefaultCursor,
-    pub resize_cursors: ResizeCursors,
+    pub cursors: Cursors,
     /// Set while the pointer is over (or dragging) a window edge: shows a resize
     /// cursor in place of whatever the client asked for.
     pub cursor_override: Option<Edges>,
@@ -177,6 +177,10 @@ impl Rayon {
         let data_control_state =
             DataControlState::new::<Self, _>(&dh, Some(&primary_selection_state), |_| true);
         let xdg_foreign_state = XdgForeignState::new::<Self>(&dh);
+        let xdg_activation_state = XdgActivationState::new::<Self>(&dh);
+        let cursor_shape_state = CursorShapeManagerState::new::<Self>(&dh);
+        let mut xdg_toplevel_icon_manager = XdgToplevelIconManager::new::<Self>(&dh);
+        xdg_toplevel_icon_manager.add_icon_size(config::SWITCHER_ICON_SIZE);
         let gamma_state = GammaState::new(&dh);
         let foreign_toplevel_state = ForeignToplevelState::new::<Self>(&dh);
         crate::handlers::screencopy::init(&dh);
@@ -192,8 +196,7 @@ impl Rayon {
         let pointer = seat.add_pointer();
 
         let socket_name = Self::init_wayland_listener(display, event_loop);
-        let default_cursor = DefaultCursor::load();
-        let resize_cursors = ResizeCursors::load(&default_cursor);
+        let cursors = Cursors::load();
 
         Self {
             start_time: Instant::now(),
@@ -216,6 +219,9 @@ impl Rayon {
             primary_selection_state,
             data_control_state,
             xdg_foreign_state,
+            xdg_activation_state,
+            cursor_shape_state,
+            xdg_toplevel_icon_manager,
             gamma_state,
             foreign_toplevel_state,
             popups: PopupManager::default(),
@@ -235,8 +241,7 @@ impl Rayon {
             xdisplay: None,
             pending_startup_commands: false,
             cursor_status: CursorImageStatus::default_named(),
-            default_cursor,
-            resize_cursors,
+            cursors,
             cursor_override: None,
             shaders: None,
             text: RefCell::new(TextRenderer::new()),

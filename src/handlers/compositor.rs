@@ -50,6 +50,9 @@ impl CompositorHandler for Rayon {
             }
         }
 
+        if crate::icon::apply_pending(surface) && self.switcher.is_some() {
+            self.queue_redraw();
+        }
         self.handle_pending_toplevel(surface);
         self.handle_popup_commit(surface);
         self.handle_layer_commit(surface);

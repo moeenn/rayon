@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::Arc};
 
 use smithay::{
     desktop::{Window, WindowSurface},
@@ -7,7 +7,7 @@ use smithay::{
     wayland::{compositor::with_states, shell::xdg::SurfaceCachedState},
 };
 
-use crate::{config::MIN_WINDOW_SIZE, grabs::ResizeAnchor};
+use crate::{config::MIN_WINDOW_SIZE, grabs::ResizeAnchor, icon::Icon};
 
 /// Compositor-side bookkeeping attached to every managed window.
 #[derive(Debug, Default)]
@@ -32,6 +32,8 @@ pub trait WindowExt {
     fn is_decorated(&self) -> bool;
     fn title(&self) -> String;
     fn app_id(&self) -> String;
+    /// The icon set through xdg-toplevel-icon, if any.
+    fn icon(&self) -> Option<Arc<Icon>>;
     fn min_size(&self) -> Size<i32, Logical>;
     /// The client's maximum size; 0 in a dimension means unbounded.
     fn max_size(&self) -> Size<i32, Logical>;
@@ -102,6 +104,10 @@ impl WindowExt for Window {
                 if class.is_empty() { x.instance() } else { class }
             }
         }
+    }
+
+    fn icon(&self) -> Option<Arc<Icon>> {
+        crate::icon::surface_icon(self.toplevel()?.wl_surface())
     }
 
     fn min_size(&self) -> Size<i32, Logical> {
