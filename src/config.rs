@@ -91,6 +91,8 @@ pub const KEYBINDINGS: &[Keybinding] = &[
     bind(ALT, k::KEY_Tab, Action::SwitcherNext),
     bind(ALT, k::KEY_F4, Action::Close),
     bind(LOGO | CTRL, k::KEY_Up, Action::ToggleMaximize),
+    bind(LOGO | CTRL, k::KEY_Left, Action::Snap(Left)),
+    bind(LOGO | CTRL, k::KEY_Right, Action::Snap(Right)),
     bind(LOGO, k::KEY_m, Action::Minimize),
     bind(LOGO, k::KEY_Left, Action::Move(Left)),
     bind(LOGO, k::KEY_Right, Action::Move(Right)),

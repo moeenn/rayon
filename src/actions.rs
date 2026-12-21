@@ -40,6 +40,8 @@ pub enum Action {
     ToggleMaximize,
     Minimize,
     Move(Direction),
+    /// Tiles the window to the left or right half of the usable area.
+    Snap(Direction),
     /// Grows or shrinks the window from its bottom-right corner.
     Resize(Direction),
     SwitchWorkspace(Direction),
@@ -140,6 +142,7 @@ impl Rayon {
                 }
             }
             Action::Move(dir) => self.move_focused(dir),
+            Action::Snap(dir) => self.snap_focused(dir),
             Action::Resize(dir) => self.resize_focused(dir),
             Action::SwitchWorkspace(dir) => {
                 let target = self.workspaces.neighbour(dir);
@@ -231,6 +234,27 @@ impl Rayon {
         let (dx, dy) = dir.delta();
         let loc = geo.loc + Point::from((dx * MOVE_STEP, dy * MOVE_STEP));
         self.move_window(&w, loc);
+    }
+
+    fn snap_focused(&mut self, dir: Direction) {
+        let Some(w) = self.focused_window().filter(|w| !w.is_fullscreen()) else {
+            return;
+        };
+        let mut area = self.usable_area();
+        let half = area.size.w / 2;
+        match dir {
+            Direction::Left => area.size.w = half,
+            Direction::Right => {
+                area.loc.x += half;
+                area.size.w -= half;
+            }
+            Direction::Up | Direction::Down => return,
+        }
+        // Snapping replaces the maximized state; the new configure unsets it.
+        w.with_state(|s| s.saved_geometry = None);
+        w.request_geometry(area, false);
+        self.move_window(&w, area.loc);
+        self.sync_foreign_toplevels();
     }
 
     fn resize_focused(&mut self, dir: Direction) {
