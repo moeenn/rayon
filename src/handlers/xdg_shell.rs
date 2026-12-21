@@ -215,21 +215,23 @@ delegate_xdg_shell!(Rayon);
 
 impl XdgDecorationHandler for Rayon {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
-        set_server_side(&toplevel);
+        set_mode(&toplevel, DecorationMode::ServerSide);
     }
 
-    fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: DecorationMode) {
-        set_server_side(&toplevel);
+    // Honour an explicit preference (e.g. foot's `csd.preferred=client`); without one
+    // we fall back to server-side.
+    fn request_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {
+        set_mode(&toplevel, mode);
     }
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
-        set_server_side(&toplevel);
+        set_mode(&toplevel, DecorationMode::ServerSide);
     }
 }
 
-fn set_server_side(toplevel: &ToplevelSurface) {
+fn set_mode(toplevel: &ToplevelSurface, mode: DecorationMode) {
     toplevel.with_pending_state(|state| {
-        state.decoration_mode = Some(DecorationMode::ServerSide);
+        state.decoration_mode = Some(mode);
     });
     if toplevel.is_initial_configure_sent() {
         toplevel.send_pending_configure();
