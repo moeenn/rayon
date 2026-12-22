@@ -417,6 +417,8 @@ impl Rayon {
         if !self.lock.is_locked() {
             self.set_keyboard_focus(Some(window.clone().into()));
         }
+        // Raising the window may have covered a different window under the pointer.
+        self.refresh_pointer_focus(self.pointer_time());
     }
 
     /// Focuses the most recently used visible window on the current workspace, if any.
@@ -433,7 +435,10 @@ impl Rayon {
             .cloned();
         match next {
             Some(w) => self.focus_window(&w),
-            None => self.set_keyboard_focus(None),
+            None => {
+                self.set_keyboard_focus(None);
+                self.refresh_pointer_focus(self.pointer_time());
+            }
         }
     }
 
@@ -461,6 +466,7 @@ impl Rayon {
             let _ = x.configure(Rectangle::new(loc, window.geometry().size));
         }
         self.sync_foreign_toplevels();
+        self.refresh_pointer_focus(self.pointer_time());
     }
 
     /// Hides a window without forgetting where it was.
@@ -500,6 +506,7 @@ impl Rayon {
             self.focus_next_available();
         }
         self.sync_foreign_toplevels();
+        self.refresh_pointer_focus(self.pointer_time());
     }
 
     pub fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {

@@ -167,6 +167,7 @@ impl Rayon {
             self.focus_next_available();
         }
         self.sync_foreign_toplevels();
+        self.refresh_pointer_focus(self.pointer_time());
     }
 
     pub fn set_fullscreen(&mut self, window: &Window, fullscreen: bool) {
@@ -333,6 +334,10 @@ impl Rayon {
         let Some(w) = switcher.windows.get(switcher.selected).cloned() else {
             return;
         };
+        // The window may have left this workspace while the switcher was open.
+        if !self.workspaces.current().windows.contains(&w) {
+            return;
+        }
         if w.with_state(|s| s.minimized) {
             self.show_window(&w);
         }

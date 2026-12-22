@@ -165,8 +165,19 @@ impl Rayon {
         let state = event.state();
         let pointer = self.pointer.clone();
 
+        // A click dismisses the switcher, so releasing Alt doesn't override the clicked focus.
+        let dismissed_switcher = state == ButtonState::Pressed && self.switcher.take().is_some();
+        if dismissed_switcher {
+            self.queue_redraw();
+        }
+        // The stack or workspace may have changed since the last motion (Alt-Tab,
+        // switching workspaces, a new window): make sure the button goes to what is
+        // actually under the pointer now, not the surface that used to be there.
+        self.refresh_pointer_focus(event.time_msec());
+
         if state == ButtonState::Pressed && !pointer.is_grabbed() && !self.lock.is_locked() {
             if button == BTN_LEFT
+                && !dismissed_switcher
                 && let Some((window, edges)) = self.resize_edge_under(pointer.current_location())
             {
                 self.focus_window(&window);
@@ -177,7 +188,7 @@ impl Rayon {
                 Under::Window(window) => {
                     self.focus_window(&window);
                     let alt = self.keyboard.modifier_state().alt;
-                    if alt && button == BTN_LEFT && window.is_decorated() {
+                    if alt && !dismissed_switcher && button == BTN_LEFT && window.is_decorated() {
                         self.start_move_grab(window, serial, button);
                         return;
                     }
@@ -250,6 +261,34 @@ impl Rayon {
         }
         pointer.axis(self, frame);
         pointer.frame(self);
+    }
+
+    /// Re-checks what is under the pointer and updates pointer focus if it changed.
+    pub(crate) fn refresh_pointer_focus(&mut self, time: u32) {
+        let pointer = self.pointer.clone();
+        if pointer.is_grabbed() {
+            return;
+        }
+        let pos = pointer.current_location();
+        let under = self.pointer_focus_at(pos);
+        if under.as_ref().map(|(s, _)| s) == pointer.current_focus().as_ref() {
+            return;
+        }
+        pointer.motion(
+            self,
+            under,
+            &MotionEvent {
+                location: pos,
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+            },
+        );
+        pointer.frame(self);
+    }
+
+    /// A timestamp for pointer events synthesized outside of an input event.
+    pub(crate) fn pointer_time(&self) -> u32 {
+        self.start_time.elapsed().as_millis() as u32
     }
 
     /// Layers drawn above windows; a fullscreen window covers the top layer.
