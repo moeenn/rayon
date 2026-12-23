@@ -99,7 +99,10 @@ impl XdgShellHandler for Rayon {
                 grab.ungrab(PopupUngrabStrategy::All);
                 return;
             }
-            pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+            let popup_grab = PopupPointerGrab::new(&grab);
+            self.dispatch_pointer(|rayon| {
+                pointer.set_grab(rayon, popup_grab, serial, Focus::Keep);
+            });
         }
     }
 

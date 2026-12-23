@@ -112,6 +112,9 @@ pub struct Rayon {
     pub pending_startup_commands: bool,
 
     pub cursor_status: CursorImageStatus,
+    /// Nonzero while a pointer event is being dispatched. Smithay holds the pointer
+    /// lock across grab callbacks, so code called from them must not touch the pointer.
+    pub pointer_dispatch_depth: u32,
     pub cursors: Cursors,
     /// Set while the pointer is over (or dragging) a window edge: shows a resize
     /// cursor in place of whatever the client asked for.
@@ -241,6 +244,7 @@ impl Rayon {
             xdisplay: None,
             pending_startup_commands: false,
             cursor_status: CursorImageStatus::default_named(),
+            pointer_dispatch_depth: 0,
             cursors,
             cursor_override: None,
             shaders: None,

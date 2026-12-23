@@ -123,6 +123,16 @@ impl Rayon {
         self.update_workspace_indicator();
     }
 
+    /// Runs a pointer operation that may call into a grab callback. Smithay holds the
+    /// pointer lock for the duration of such a call, so code running inside a grab must
+    /// not touch `self.pointer` again (it would deadlock).
+    pub(crate) fn dispatch_pointer<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.pointer_dispatch_depth += 1;
+        let result = f(self);
+        self.pointer_dispatch_depth -= 1;
+        result
+    }
+
     fn on_pointer_motion_relative<I: InputBackend>(&mut self, event: I::PointerMotionEvent) {
         let pointer = self.pointer.clone();
         let area = self.output_area().to_f64();
@@ -131,15 +141,17 @@ impl Rayon {
         pos.y = pos.y.clamp(area.loc.y, area.loc.y + area.size.h - 1.0);
 
         let under = self.pointer_focus_at(pos);
-        pointer.relative_motion(
-            self,
-            under,
-            &RelativeMotionEvent {
-                delta: event.delta(),
-                delta_unaccel: event.delta_unaccel(),
-                utime: event.time(),
-            },
-        );
+        self.dispatch_pointer(|state| {
+            pointer.relative_motion(
+                state,
+                under,
+                &RelativeMotionEvent {
+                    delta: event.delta(),
+                    delta_unaccel: event.delta_unaccel(),
+                    utime: event.time(),
+                },
+            );
+        });
         self.on_pointer_motion(pos, event.time_msec());
     }
 
@@ -147,16 +159,18 @@ impl Rayon {
         let serial = SERIAL_COUNTER.next_serial();
         let pointer = self.pointer.clone();
         let under = self.pointer_focus_at(pos);
-        pointer.motion(
-            self,
-            under,
-            &MotionEvent {
-                location: pos,
-                serial,
-                time,
-            },
-        );
-        pointer.frame(self);
+        self.dispatch_pointer(|state| {
+            pointer.motion(
+                state,
+                under,
+                &MotionEvent {
+                    location: pos,
+                    serial,
+                    time,
+                },
+            );
+            pointer.frame(state);
+        });
     }
 
     fn on_pointer_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
@@ -202,16 +216,18 @@ impl Rayon {
             }
         }
 
-        pointer.button(
-            self,
-            &ButtonEvent {
-                button,
-                state,
-                serial,
-                time: event.time_msec(),
-            },
-        );
-        pointer.frame(self);
+        self.dispatch_pointer(|rayon| {
+            pointer.button(
+                rayon,
+                &ButtonEvent {
+                    button,
+                    state,
+                    serial,
+                    time: event.time_msec(),
+                },
+            );
+            pointer.frame(rayon);
+        });
     }
 
     fn on_pointer_axis<I: InputBackend>(&mut self, event: I::PointerAxisEvent) {
@@ -248,23 +264,31 @@ impl Rayon {
             self.pointer_focus_at(pos);
             let under = self.surface_under(pos);
             if under.as_ref().map(|(s, _)| s) != pointer.current_focus().as_ref() {
-                pointer.motion(
-                    self,
-                    under,
-                    &MotionEvent {
-                        location: pos,
-                        serial: SERIAL_COUNTER.next_serial(),
-                        time: event.time_msec(),
-                    },
-                );
+                self.dispatch_pointer(|rayon| {
+                    pointer.motion(
+                        rayon,
+                        under,
+                        &MotionEvent {
+                            location: pos,
+                            serial: SERIAL_COUNTER.next_serial(),
+                            time: event.time_msec(),
+                        },
+                    );
+                });
             }
         }
-        pointer.axis(self, frame);
-        pointer.frame(self);
+        self.dispatch_pointer(|rayon| {
+            pointer.axis(rayon, frame);
+            pointer.frame(rayon);
+        });
     }
 
     /// Re-checks what is under the pointer and updates pointer focus if it changed.
     pub(crate) fn refresh_pointer_focus(&mut self, time: u32) {
+        // A pointer event is already being dispatched and holds the pointer lock.
+        if self.pointer_dispatch_depth > 0 {
+            return;
+        }
         let pointer = self.pointer.clone();
         if pointer.is_grabbed() {
             return;
@@ -274,16 +298,18 @@ impl Rayon {
         if under.as_ref().map(|(s, _)| s) == pointer.current_focus().as_ref() {
             return;
         }
-        pointer.motion(
-            self,
-            under,
-            &MotionEvent {
-                location: pos,
-                serial: SERIAL_COUNTER.next_serial(),
-                time,
-            },
-        );
-        pointer.frame(self);
+        self.dispatch_pointer(|rayon| {
+            pointer.motion(
+                rayon,
+                under,
+                &MotionEvent {
+                    location: pos,
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time,
+                },
+            );
+            pointer.frame(rayon);
+        });
     }
 
     /// A timestamp for pointer events synthesized outside of an input event.
@@ -491,7 +517,7 @@ impl Rayon {
             window,
             initial_location,
         };
-        pointer.set_grab(self, grab, serial, Focus::Clear);
+        self.dispatch_pointer(|rayon| pointer.set_grab(rayon, grab, serial, Focus::Clear));
     }
 
     /// Left-drag on a window border: resizes the window from `edges`.
@@ -518,7 +544,7 @@ impl Rayon {
             window,
             anchor,
         };
-        pointer.set_grab(self, grab, serial, Focus::Clear);
+        self.dispatch_pointer(|rayon| pointer.set_grab(rayon, grab, serial, Focus::Clear));
     }
 
     /// Keeps a window's anchored edges in place as it commits new sizes during a resize.
