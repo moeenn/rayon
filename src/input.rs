@@ -501,8 +501,12 @@ impl Rayon {
         let pos = pointer.current_location();
 
         let mut initial_location = self.space.element_location(&window).unwrap_or_default();
-        // Dragging a maximized window restores its size under the pointer.
-        if let Some(saved) = window.with_state(|s| s.saved_geometry.take()) {
+        // Dragging a window cancels its snapped state; dragging a maximized window
+        // restores its size under the pointer.
+        if let Some(saved) = window.with_state(|s| {
+            s.snap = None;
+            s.saved_geometry.take()
+        }) {
             initial_location = Point::from((pos.x as i32 - saved.size.w / 2, pos.y as i32 - 10));
             window.request_geometry(Rectangle::new(initial_location, saved.size), false);
             self.move_window(&window, initial_location);
@@ -530,7 +534,10 @@ impl Rayon {
             initial,
             finished: false,
         };
-        window.with_state(|s| s.resize_anchor = Some(anchor));
+        window.with_state(|s| {
+            s.snap = None;
+            s.resize_anchor = Some(anchor);
+        });
         window.set_resizing(true);
         self.cursor_override = Some(edges);
 

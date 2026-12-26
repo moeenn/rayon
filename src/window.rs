@@ -7,7 +7,7 @@ use smithay::{
     wayland::{compositor::with_states, shell::xdg::SurfaceCachedState},
 };
 
-use crate::{config::MIN_WINDOW_SIZE, grabs::ResizeAnchor, icon::Icon};
+use crate::{actions::Direction, config::MIN_WINDOW_SIZE, grabs::ResizeAnchor, icon::Icon};
 
 /// Compositor-side bookkeeping attached to every managed window.
 #[derive(Debug, Default)]
@@ -17,6 +17,8 @@ pub struct WindowState {
     /// Geometry to restore when leaving fullscreen. `Some` means the window is fullscreen.
     pub fullscreen_saved: Option<Rectangle<i32, Logical>>,
     pub minimized: bool,
+    /// Side the window was snapped to, if any.
+    pub snap: Option<Direction>,
     /// Where the window was last mapped, so it can be restored after being
     /// hidden by minimizing or switching workspaces.
     pub location: Point<i32, Logical>,
@@ -101,7 +103,11 @@ impl WindowExt for Window {
             }),
             WindowSurface::X11(x) => {
                 let class = x.class();
-                if class.is_empty() { x.instance() } else { class }
+                if class.is_empty() {
+                    x.instance()
+                } else {
+                    class
+                }
             }
         }
     }

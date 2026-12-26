@@ -3,7 +3,7 @@ use std::time::Duration;
 use smithay::{
     desktop::Window,
     reexports::calloop::timer::{TimeoutAction, Timer},
-    utils::{Point, Rectangle},
+    utils::{Point, Rectangle, Size},
 };
 
 use crate::{
@@ -29,6 +29,50 @@ impl Direction {
             Self::Down => (0, 1),
         }
     }
+}
+
+/// Geometry for a window snapped left or right within `usable_area`, with
+/// `WINDOW_GAP` around its outer edges, top and bottom. When an opposite
+/// snapped window is present (`paired`), the two windows share one gap at
+/// the centre line rather than each leaving their own.
+fn snapped_geometry(
+    usable_area: Rectangle<i32, smithay::utils::Logical>,
+    dir: Direction,
+    paired: bool,
+) -> Option<Rectangle<i32, smithay::utils::Logical>> {
+    let gap = config::WINDOW_GAP.max(0);
+    let half = usable_area.size.w / 2;
+    let center = usable_area.loc.x + half;
+    let y = usable_area.loc.y + gap;
+    let height = usable_area.size.h - 2 * gap;
+    let (x, width) = match dir {
+        Direction::Left => {
+            let x = usable_area.loc.x + gap;
+            let right = if paired {
+                center - gap / 2
+            } else {
+                center - gap
+            };
+            (x, right - x)
+        }
+        Direction::Right => {
+            let x = if paired {
+                center + (gap - gap / 2)
+            } else {
+                center + gap
+            };
+            let right = usable_area.loc.x + usable_area.size.w - gap;
+            (x, right - x)
+        }
+        Direction::Up | Direction::Down => return None,
+    };
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    Some(Rectangle::new(
+        Point::from((x, y)),
+        Size::from((width, height)),
+    ))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,7 +264,11 @@ impl Rayon {
     /// Drops the maximized state without changing the window's current geometry.
     fn clear_maximized(&mut self, window: &Window) -> Rectangle<i32, smithay::utils::Logical> {
         let geo = self.space.element_geometry(window).unwrap_or_default();
-        if window.with_state(|s| s.saved_geometry.take()).is_some() {
+        let was_maximized = window.with_state(|s| {
+            s.snap = None;
+            s.saved_geometry.take().is_some()
+        });
+        if was_maximized {
             window.request_geometry(geo, false);
         }
         self.sync_foreign_toplevels();
@@ -241,18 +289,39 @@ impl Rayon {
         let Some(w) = self.focused_window().filter(|w| !w.is_fullscreen()) else {
             return;
         };
-        let mut area = self.usable_area();
-        let half = area.size.w / 2;
-        match dir {
-            Direction::Left => area.size.w = half,
-            Direction::Right => {
-                area.loc.x += half;
-                area.size.w -= half;
-            }
+        let opposite = match dir {
+            Direction::Left => Direction::Right,
+            Direction::Right => Direction::Left,
             Direction::Up | Direction::Down => return,
+        };
+        let usable = self.usable_area();
+        // A window snapped to the other side shares the gap at the centre line.
+        let partner = self
+            .space
+            .elements()
+            .find(|other| {
+                *other != &w
+                    && other.with_state(|s| s.snap == Some(opposite) && !s.minimized)
+                    && !other.is_maximized()
+                    && !other.is_fullscreen()
+            })
+            .cloned();
+        let paired = partner.is_some();
+        let Some(area) = snapped_geometry(usable, dir, paired) else {
+            return;
+        };
+        if let Some(partner) = partner
+            && let Some(partner_area) = snapped_geometry(usable, opposite, true)
+        {
+            partner.with_state(|s| s.saved_geometry = None);
+            partner.request_geometry(partner_area, false);
+            self.move_window(&partner, partner_area.loc);
         }
         // Snapping replaces the maximized state; the new configure unsets it.
-        w.with_state(|s| s.saved_geometry = None);
+        w.with_state(|s| {
+            s.saved_geometry = None;
+            s.snap = Some(dir);
+        });
         w.request_geometry(area, false);
         self.move_window(&w, area.loc);
         self.sync_foreign_toplevels();
@@ -342,5 +411,40 @@ impl Rayon {
             self.show_window(&w);
         }
         self.focus_window(&w);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snap_geometry_leaves_gap_on_all_sides() {
+        let area = Rectangle::new((0, 0).into(), (1000, 800).into());
+        let gap = config::WINDOW_GAP;
+        let left = snapped_geometry(area, Direction::Left, false).unwrap();
+        assert_eq!(left.loc, Point::from((gap, gap)));
+        assert_eq!(left.size, Size::from((500 - 2 * gap, 800 - 2 * gap)));
+        // Right edge leaves the same gap before the centre line.
+        assert_eq!(500 - (left.loc.x + left.size.w), gap);
+
+        let right = snapped_geometry(area, Direction::Right, false).unwrap();
+        assert_eq!(right.loc, Point::from((500 + gap, gap)));
+        assert_eq!(right.size, Size::from((500 - 2 * gap, 800 - 2 * gap)));
+        assert_eq!(1000 - (right.loc.x + right.size.w), gap);
+    }
+
+    #[test]
+    fn paired_snap_windows_share_one_gap() {
+        let area = Rectangle::new((10, 20).into(), (1000, 800).into());
+        let gap = config::WINDOW_GAP;
+        let left = snapped_geometry(area, Direction::Left, true).unwrap();
+        let right = snapped_geometry(area, Direction::Right, true).unwrap();
+        assert_eq!(left.loc.x - area.loc.x, gap);
+        assert_eq!(area.loc.x + area.size.w - (right.loc.x + right.size.w), gap);
+        assert_eq!(right.loc.x - (left.loc.x + left.size.w), gap);
+        assert_eq!(left.loc.y - area.loc.y, gap);
+        assert_eq!(area.loc.y + area.size.h - (left.loc.y + left.size.h), gap);
+        assert_eq!(left.size.h, right.size.h);
     }
 }
