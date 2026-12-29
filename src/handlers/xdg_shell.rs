@@ -130,19 +130,18 @@ impl XdgShellHandler for Rayon {
         _output: Option<wl_output::WlOutput>,
     ) {
         // Pending windows are found too, but `set_fullscreen` needs a placed window.
-        match self
+        if let Some(window) = self
             .window_for_surface(surface.wl_surface())
             .filter(|w| !self.pending_windows.contains(w))
         {
-            Some(window) => self.set_fullscreen(&window, true),
-            None => {
-                // Not mapped yet: apply once it is placed.
-                surface.with_pending_state(|state| {
-                    state.states.set(xdg_toplevel::State::Fullscreen);
-                });
-                if surface.is_initial_configure_sent() {
-                    surface.send_pending_configure();
-                }
+            self.set_fullscreen(&window, true);
+        } else {
+            // Not mapped yet: apply once it is placed.
+            surface.with_pending_state(|state| {
+                state.states.set(xdg_toplevel::State::Fullscreen);
+            });
+            if surface.is_initial_configure_sent() {
+                surface.send_pending_configure();
             }
         }
     }

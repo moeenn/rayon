@@ -47,6 +47,7 @@ render_elements! {
 }
 
 /// What the compositor draws around a window or menu.
+#[expect(clippy::struct_excessive_bools, reason = "independent drawing toggles")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DecorationStyle {
     pub active: bool,
@@ -65,7 +66,7 @@ impl DecorationStyle {
         shadow: true,
     };
 
-    fn radius(&self) -> f32 {
+    fn radius(self) -> f32 {
         if self.rounded {
             config::BORDER_RADIUS
         } else {
@@ -73,7 +74,7 @@ impl DecorationStyle {
         }
     }
 
-    fn border_width(&self) -> i32 {
+    fn border_width(self) -> i32 {
         if self.border { config::BORDER_WIDTH } else { 0 }
     }
 }
@@ -112,15 +113,10 @@ fn shadow_element(
             Uniform::new("color", rgba8(color)),
             Uniform::new(
                 "rect",
-                [
-                    size as f32,
-                    size as f32,
-                    frame.size.w as f32,
-                    frame.size.h as f32,
-                ],
+                [px(size), px(size), px(frame.size.w), px(frame.size.h)],
             ),
             Uniform::new("radius", radius),
-            Uniform::new("sigma", (size as f32 / 3.0).max(0.5)),
+            Uniform::new("sigma", (px(size) / 3.0).max(0.5)),
         ],
         Kind::Unspecified,
     )
@@ -158,7 +154,7 @@ impl Decorations {
     pub fn new(shaders: &Shaders, rect: Rectangle<i32, Logical>, style: DecorationStyle) -> Self {
         let bw = style.border_width();
         let frame = Self::frame(rect, bw);
-        let outer_radius = style.radius() + if style.rounded { bw as f32 } else { 0.0 };
+        let outer_radius = style.radius() + if style.rounded { px(bw) } else { 0.0 };
         let border_color = if style.active {
             config::ACTIVE_BORDER_COLOR
         } else {
@@ -174,7 +170,7 @@ impl Decorations {
                     frame,
                     rgba(border_color, 1.0),
                     outer_radius,
-                    bw as f32,
+                    px(bw),
                 )
             }),
             shadow: style
@@ -281,7 +277,7 @@ impl Rayon {
                 );
             }
             let mut background = self.lock_background.borrow_mut();
-            background.update(output_geo.size, rgba(0x000000, 1.0));
+            background.update(output_geo.size, rgba(0, 1.0));
             elements.push(
                 SolidColorRenderElement::from_buffer(
                     &background,
@@ -303,9 +299,9 @@ impl Rayon {
         }
 
         let fullscreen_on_top = self.focused_window().is_some_and(|w| w.is_fullscreen());
-        self.layer_elements(renderer, output, Layer::Overlay, scale, &mut elements);
+        Self::layer_elements(renderer, output, Layer::Overlay, scale, &mut elements);
         if !fullscreen_on_top {
-            self.layer_elements(renderer, output, Layer::Top, scale, &mut elements);
+            Self::layer_elements(renderer, output, Layer::Top, scale, &mut elements);
         }
 
         let focused = self.focused_window();
@@ -315,13 +311,12 @@ impl Rayon {
             self.window_elements(renderer, window, output_geo, scale, active, &mut elements);
         }
 
-        self.layer_elements(renderer, output, Layer::Bottom, scale, &mut elements);
-        self.layer_elements(renderer, output, Layer::Background, scale, &mut elements);
+        Self::layer_elements(renderer, output, Layer::Bottom, scale, &mut elements);
+        Self::layer_elements(renderer, output, Layer::Background, scale, &mut elements);
         elements
     }
 
     fn layer_elements(
-        &self,
         renderer: &mut GlesRenderer,
         output: &Output,
         layer: Layer,
@@ -395,11 +390,7 @@ impl Rayon {
                         let mut decorations = states
                             .data_map
                             .get_or_insert(|| {
-                                RefCell::new(Decorations::new(
-                                    shaders,
-                                    rect,
-                                    DecorationStyle::MENU,
-                                ))
+                                RefCell::new(Decorations::new(shaders, rect, DecorationStyle::MENU))
                             })
                             .borrow_mut();
                         decorations.update(shaders, rect, DecorationStyle::MENU);
@@ -431,6 +422,7 @@ impl Rayon {
         let rect = Rectangle::new(loc - output_geo.loc, geo.size);
         if style.rounded {
             let geo_physical = rect.to_f64().to_physical(scale);
+            #[expect(clippy::cast_possible_truncation, reason = "output scales fit in f32")]
             let radius = config::BORDER_RADIUS * scale.x as f32;
             out.extend(surfaces.into_iter().map(|s| {
                 RayonElement::Rounded(RoundedSurfaceElement::new(
@@ -504,8 +496,8 @@ impl Rayon {
         let Some(shaders) = &self.shaders else {
             return Vec::new();
         };
-        let columns = self.workspaces.columns() as i32;
-        let rows = self.workspaces.rows() as i32;
+        let columns = count_i32(self.workspaces.columns());
+        let rows = count_i32(self.workspaces.rows());
         let pad = config::SWITCHER_PADDING;
         let gap = config::WORKSPACE_INDICATOR_GAP;
         let cell_w = config::WORKSPACE_INDICATOR_CELL_WIDTH;
@@ -528,7 +520,7 @@ impl Rayon {
                 area.loc + Point::from((pad + col * (cell_w + gap), pad + row * (cell_h + gap))),
                 (cell_w, cell_h).into(),
             );
-            let color = if index as usize == self.workspaces.active_index() {
+            let color = if index == count_i32(self.workspaces.active_index()) {
                 rgba(config::SWITCHER_SELECTED_BG, 1.0)
             } else {
                 rgba(config::SWITCHER_FG, 0.1)
@@ -567,12 +559,14 @@ impl Rayon {
             .collect();
         let pad = config::SWITCHER_PADDING;
         let row_h = config::SWITCHER_ROW_HEIGHT;
-        let max_rows = ((output_geo.size.h - 2 * pad) / row_h).max(1) as usize;
+        let max_rows = usize::try_from((output_geo.size.h - 2 * pad) / row_h)
+            .unwrap_or(0)
+            .max(1);
         // Scroll so the selection is always visible.
         let first = switcher.selected.saturating_sub(max_rows - 1);
         let visible = rows.len().min(max_rows);
         let width = config::SWITCHER_WIDTH.min(output_geo.size.w);
-        let height = visible as i32 * row_h + 2 * pad;
+        let height = count_i32(visible) * row_h + 2 * pad;
         let area = Rectangle::new(
             (
                 (output_geo.size.w - width) / 2,
@@ -611,7 +605,7 @@ impl Rayon {
             elements.push(text.into());
         }
 
-        let selected = cache.key.1 as i32;
+        let selected = count_i32(cache.key.1);
         let selection = Rectangle::new(
             area.loc + Point::from((pad, pad + selected * row_h)),
             (width - 2 * pad, row_h).into(),
@@ -648,8 +642,8 @@ impl Rayon {
         width: i32,
         height: i32,
     ) -> MemoryRenderBuffer {
-        let stride = width as usize * 4;
-        let mut pixels = vec![0u8; stride * height as usize];
+        let stride = usize::try_from(width).unwrap_or(0) * 4;
+        let mut pixels = vec![0u8; stride * usize::try_from(height).unwrap_or(0)];
         let pad = config::SWITCHER_PADDING;
         let row_h = config::SWITCHER_ROW_HEIGHT;
         // Font sizes are in points; convert at 96 DPI.
@@ -662,7 +656,7 @@ impl Rayon {
         let mut text = self.text.borrow_mut();
         for (i, (title, icon)) in rows.iter().enumerate() {
             if let Some(icon) = icon {
-                let y = pad + i as i32 * row_h + (row_h - icon_size) / 2;
+                let y = pad + count_i32(i) * row_h + (row_h - icon_size) / 2;
                 blit_icon(&mut pixels, stride, icon_x, y, icon);
             }
             let color = if i == selected {
@@ -670,7 +664,11 @@ impl Rayon {
             } else {
                 config::SWITCHER_FG
             };
-            let y = pad + i as i32 * row_h + (row_h - line_h as i32) / 2;
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "line_h is a small whole number"
+            )]
+            let y = pad + count_i32(i) * row_h + (row_h - line_h as i32) / 2;
             text.draw_line(
                 &mut pixels,
                 stride,
@@ -701,7 +699,10 @@ impl Rayon {
 fn blit_icon(pixels: &mut [u8], stride: usize, x: i32, y: i32, icon: &Icon) {
     let size = config::SWITCHER_ICON_SIZE as usize;
     let rows = pixels.len() / stride;
-    let (x, y) = (x.max(0) as usize, y.max(0) as usize);
+    let (x, y) = (
+        usize::try_from(x).unwrap_or(0),
+        usize::try_from(y).unwrap_or(0),
+    );
     let width = size.min((stride / 4).saturating_sub(x));
     for row in 0..size.min(rows.saturating_sub(y)) {
         let dst = (y + row) * stride + x * 4;
@@ -727,11 +728,25 @@ fn image_cursor_elements(
         None,
         Kind::Cursor,
     )
-    .map(|e| vec![e.into()])
-    .unwrap_or_default()
+    .map_or_default(|e| vec![e.into()])
 }
 
 /// Physical size helper used by the backends.
 pub fn output_size(output: &Output) -> smithay::utils::Size<i32, Physical> {
-    output.current_mode().map(|m| m.size).unwrap_or_default()
+    output.current_mode().map_or_default(|m| m.size)
+}
+
+/// Converts a pixel length to `f32` for shaders and text layout. Screen lengths stay far
+/// below 2^24, past which `f32` cannot represent every integer.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "pixel lengths are far below 2^24"
+)]
+pub const fn px(v: i32) -> f32 {
+    v as f32
+}
+
+/// Converts a row or workspace count for pixel math.
+fn count_i32(v: usize) -> i32 {
+    i32::try_from(v).unwrap_or(i32::MAX)
 }

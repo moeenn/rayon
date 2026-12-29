@@ -81,12 +81,15 @@ impl Workspaces {
 
     /// The workspace next to the active one in `dir`, wrapping around at the grid edges.
     pub fn neighbour(&self, dir: Direction) -> usize {
-        let (dx, dy) = dir.delta();
-        let col = (self.active % self.columns) as i32;
-        let row = (self.active / self.columns) as i32;
-        let col = (col + dx).rem_euclid(self.columns as i32) as usize;
-        let row = (row + dy).rem_euclid(self.rows as i32) as usize;
-        row * self.columns + col
+        let (columns, rows) = (self.columns, self.rows);
+        let (col, row) = (self.active % columns, self.active / columns);
+        let (col, row) = match dir {
+            Direction::Left => ((col + columns - 1) % columns, row),
+            Direction::Right => ((col + 1) % columns, row),
+            Direction::Up => (col, (row + rows - 1) % rows),
+            Direction::Down => (col, (row + 1) % rows),
+        };
+        row * columns + col
     }
 
     pub fn all_windows(&self) -> impl Iterator<Item = &Window> {

@@ -5,7 +5,7 @@ use smithay::{
     desktop::{PopupManager, Space, Window, find_popup_root_surface, layer_map_for_output},
     input::{
         Seat, SeatState,
-        keyboard::{KeyboardHandle, Keycode},
+        keyboard::{KeyboardHandle, Keycode, XkbConfig},
         pointer::{CursorImageStatus, PointerHandle},
     },
     output::Output,
@@ -52,7 +52,8 @@ use crate::{
     focus::KeyboardFocusTarget,
     grabs::Edges,
     handlers::{
-        foreign_toplevel::ForeignToplevelState, gamma::GammaState, screencopy::PendingCopy,
+        foreign_toplevel::ForeignToplevelState, gamma::GammaState, output_power::OutputPowerState,
+        screencopy::PendingCopy,
     },
     render::{SwitcherCache, cursor::Cursors, shaders::Shaders, text::TextRenderer},
     spawn::{run, spawn},
@@ -86,6 +87,7 @@ pub struct Rayon {
     pub cursor_shape_state: CursorShapeManagerState,
     pub xdg_toplevel_icon_manager: XdgToplevelIconManager,
     pub gamma_state: GammaState,
+    pub output_power_state: OutputPowerState,
     pub foreign_toplevel_state: ForeignToplevelState,
     pub popups: PopupManager,
 
@@ -108,7 +110,7 @@ pub struct Rayon {
 
     pub xwm: Option<X11Wm>,
     pub xdisplay: Option<u32>,
-    /// Startup commands run once XWayland is ready (or failed), only in a real session.
+    /// Startup commands run once `XWayland` is ready (or failed), only in a real session.
     pub pending_startup_commands: bool,
 
     pub cursor_status: CursorImageStatus,
@@ -185,13 +187,14 @@ impl Rayon {
         let mut xdg_toplevel_icon_manager = XdgToplevelIconManager::new::<Self>(&dh);
         xdg_toplevel_icon_manager.add_icon_size(config::SWITCHER_ICON_SIZE);
         let gamma_state = GammaState::new(&dh);
+        let output_power_state = OutputPowerState::new(&dh);
         let foreign_toplevel_state = ForeignToplevelState::new::<Self>(&dh);
         crate::handlers::screencopy::init(&dh);
 
         let mut seat = seat_state.new_wl_seat(&dh, "seat0");
         let keyboard = seat
             .add_keyboard(
-                Default::default(),
+                XkbConfig::default(),
                 config::REPEAT_DELAY,
                 config::REPEAT_RATE,
             )
@@ -226,6 +229,7 @@ impl Rayon {
             cursor_shape_state,
             xdg_toplevel_icon_manager,
             gamma_state,
+            output_power_state,
             foreign_toplevel_state,
             popups: PopupManager::default(),
             seat,
@@ -262,7 +266,7 @@ impl Rayon {
         let handle = event_loop.handle();
 
         handle
-            .insert_source(listening_socket, move |client_stream, _, state| {
+            .insert_source(listening_socket, move |client_stream, (), state| {
                 if let Err(err) = state
                     .display_handle
                     .insert_client(client_stream, Arc::new(ClientState::default()))
@@ -311,7 +315,7 @@ impl Rayon {
 
         let inserted =
             self.loop_handle
-                .insert_source(xwayland, move |event, _, state| match event {
+                .insert_source(xwayland, move |event, (), state| match event {
                     XWaylandEvent::Ready {
                         x11_socket,
                         display_number,
@@ -320,7 +324,7 @@ impl Rayon {
                         {
                             Ok(wm) => state.xwm = Some(wm),
                             Err(err) => {
-                                tracing::error!("failed to start the X11 window manager: {err}")
+                                tracing::error!("failed to start the X11 window manager: {err}");
                             }
                         }
                         state.xdisplay = Some(display_number);
@@ -437,17 +441,16 @@ impl Rayon {
             .iter()
             .find(|w| !w.with_state(|s| s.minimized))
             .cloned();
-        match next {
-            Some(w) => self.focus_window(&w),
-            None => {
-                self.set_keyboard_focus(None);
-                self.refresh_pointer_focus(self.pointer_time());
-            }
+        if let Some(w) = next {
+            self.focus_window(&w);
+        } else {
+            self.set_keyboard_focus(None);
+            self.refresh_pointer_focus(self.pointer_time());
         }
     }
 
     /// Puts a freshly created window on screen, centred in the usable area.
-    pub fn place_new_window(&mut self, window: Window) {
+    pub fn place_new_window(&mut self, window: &Window) {
         let area = self.usable_area();
         let size = window.geometry().size;
         let loc = Point::from((
@@ -458,8 +461,8 @@ impl Rayon {
             .current_mut()
             .windows
             .insert(0, window.clone());
-        self.move_window(&window, loc);
-        self.focus_window(&window);
+        self.move_window(window, loc);
+        self.focus_window(window);
     }
 
     /// Moves a mapped window, keeping X11 clients informed of their position.

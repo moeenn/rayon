@@ -95,7 +95,7 @@ impl Rayon {
             let window = self.pending_windows.remove(idx);
             let wants_fullscreen = toplevel
                 .with_pending_state(|state| state.states.contains(xdg_toplevel::State::Fullscreen));
-            self.place_new_window(window.clone());
+            self.place_new_window(&window);
             if wants_fullscreen {
                 self.set_fullscreen(&window, true);
             }

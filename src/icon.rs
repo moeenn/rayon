@@ -21,6 +21,9 @@ use smithay::{
 
 use crate::config::SWITCHER_ICON_SIZE;
 
+/// `SWITCHER_ICON_SIZE` for indexing pixel buffers.
+const ICON_SIZE: usize = SWITCHER_ICON_SIZE.unsigned_abs() as usize;
+
 /// A `SWITCHER_ICON_SIZE` square of premultiplied ARGB8888 pixels.
 pub struct Icon {
     /// Unique per decoded icon, so caches can tell icons apart without comparing pixels.
@@ -94,19 +97,19 @@ fn from_buffers(buffers: &[(WlBuffer, i32)]) -> Option<Vec<u8>> {
 }
 
 /// Copies an ARGB8888 or XRGB8888 shm buffer out as tightly packed ARGB8888.
-fn read_shm(buffer: &WlBuffer) -> Option<(Vec<u8>, i32, i32)> {
+fn read_shm(buffer: &WlBuffer) -> Option<(Vec<u8>, usize, usize)> {
     with_buffer_contents(buffer, |ptr, len, data| {
         let opaque = match data.format {
             wl_shm::Format::Argb8888 => false,
             wl_shm::Format::Xrgb8888 => true,
             _ => return None,
         };
-        let (w, h, stride) = (
-            data.width as usize,
-            data.height as usize,
-            data.stride as usize,
+        let (w, h, stride, offset) = (
+            usize::try_from(data.width).ok()?,
+            usize::try_from(data.height).ok()?,
+            usize::try_from(data.stride).ok()?,
+            usize::try_from(data.offset).ok()?,
         );
-        let offset = data.offset as usize;
         if w == 0 || h == 0 || stride < w * 4 || offset + stride * h > len {
             return None;
         }
@@ -129,7 +132,7 @@ fn read_shm(buffer: &WlBuffer) -> Option<(Vec<u8>, i32, i32)> {
                 .iter_mut()
                 .for_each(|p| p[3] = 255);
         }
-        Some((pixels, w as i32, h as i32))
+        Some((pixels, w, h))
     })
     .ok()
     .flatten()
@@ -137,6 +140,9 @@ fn read_shm(buffer: &WlBuffer) -> Option<(Vec<u8>, i32, i32)> {
 
 /// Looks `name` up as a PNG in the hicolor theme or the legacy pixmaps directory.
 fn from_theme(name: &str) -> Option<Vec<u8>> {
+    // Sizes to try, best first: exact, then larger (scaled down cleanly), then smaller.
+    const SIZES: [i32; 10] = [20, 24, 32, 48, 64, 96, 128, 256, 22, 16];
+
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let data_home = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -148,8 +154,6 @@ fn from_theme(name: &str) -> Option<Vec<u8>> {
         .chain(data_dirs.split(':').map(PathBuf::from))
         .collect();
 
-    // Sizes to try, best first: exact, then larger (scaled down cleanly), then smaller.
-    const SIZES: [i32; 10] = [20, 24, 32, 48, 64, 96, 128, 256, 22, 16];
     let file = format!("{name}.png");
     SIZES
         .iter()
@@ -164,7 +168,7 @@ fn from_theme(name: &str) -> Option<Vec<u8>> {
 }
 
 /// Decodes a PNG into premultiplied ARGB8888.
-fn read_png(path: &std::path::Path) -> Option<(Vec<u8>, i32, i32)> {
+fn read_png(path: &std::path::Path) -> Option<(Vec<u8>, usize, usize)> {
     let mut decoder = png::Decoder::new(BufReader::new(File::open(path).ok()?));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().ok()?;
@@ -190,36 +194,40 @@ fn read_png(path: &std::path::Path) -> Option<(Vec<u8>, i32, i32)> {
     let pixels = rgba
         .iter()
         .flat_map(|&[r, g, b, a]| {
-            let premul = |v: u8| (v as u32 * a as u32 / 255) as u8;
+            let premul = |v: u8| u8::try_from(u32::from(v) * u32::from(a) / 255).unwrap_or(u8::MAX);
             [premul(b), premul(g), premul(r), a]
         })
         .collect();
-    Some((pixels, info.width as i32, info.height as i32))
+    Some((
+        pixels,
+        usize::try_from(info.width).ok()?,
+        usize::try_from(info.height).ok()?,
+    ))
 }
 
 /// Resamples ARGB8888 pixels to the switcher icon size, averaging each source box.
-fn scale(src: &[u8], w: i32, h: i32) -> Vec<u8> {
-    let size = SWITCHER_ICON_SIZE;
-    let mut out = vec![0u8; (size * size * 4) as usize];
+fn scale(src: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let size = ICON_SIZE;
+    let mut out = vec![0u8; size * size * 4];
     for dy in 0..size {
         let y0 = dy * h / size;
         let y1 = ((dy + 1) * h / size).max(y0 + 1);
         for dx in 0..size {
             let x0 = dx * w / size;
             let x1 = ((dx + 1) * w / size).max(x0 + 1);
-            let mut sum = [0u32; 4];
+            let mut sum = [0usize; 4];
             for y in y0..y1 {
                 for x in x0..x1 {
-                    let i = ((y * w + x) * 4) as usize;
+                    let i = (y * w + x) * 4;
                     for c in 0..4 {
-                        sum[c] += src[i + c] as u32;
+                        sum[c] += usize::from(src[i + c]);
                     }
                 }
             }
-            let n = ((y1 - y0) * (x1 - x0)) as u32;
-            let o = ((dy * size + dx) * 4) as usize;
+            let n = (y1 - y0) * (x1 - x0);
+            let o = (dy * size + dx) * 4;
             for c in 0..4 {
-                out[o + c] = (sum[c] / n) as u8;
+                out[o + c] = u8::try_from(sum[c] / n).unwrap_or(u8::MAX);
             }
         }
     }
@@ -233,15 +241,12 @@ mod tests {
     #[test]
     fn scale_averages_source_boxes() {
         // Left half opaque white, right half transparent, at twice the icon size.
-        let w = SWITCHER_ICON_SIZE * 2;
+        let w = ICON_SIZE * 2;
         let src: Vec<u8> = (0..w * w)
             .flat_map(|i| if i % w < w / 2 { [255; 4] } else { [0; 4] })
             .collect();
         let out = scale(&src, w, w);
-        assert_eq!(
-            out.len(),
-            (SWITCHER_ICON_SIZE * SWITCHER_ICON_SIZE * 4) as usize
-        );
+        assert_eq!(out.len(), ICON_SIZE * ICON_SIZE * 4);
         assert_eq!(&out[..4], &[255; 4]);
         let last = out.len() - 4;
         assert_eq!(&out[last..], &[0; 4]);

@@ -6,7 +6,7 @@ use smithay::backend::renderer::gles::{
 
 /// Texture shader used in place of smithay's default one for window surfaces.
 /// It clips the texture to the window geometry with rounded corners.
-const ROUNDED_TEXTURE: &str = r#"
+const ROUNDED_TEXTURE: &str = r"
 //_DEFINES_
 
 #if defined(EXTERNAL)
@@ -73,10 +73,10 @@ void main() {
 
     gl_FragColor = color;
 }
-"#;
+";
 
 /// Filled rounded rectangle, or a rounded ring when `border > 0`.
-const ROUNDED_RECT: &str = r#"
+const ROUNDED_RECT: &str = r"
 precision highp float;
 varying vec2 v_coords;
 uniform vec2 size;
@@ -109,11 +109,11 @@ void main() {
 #endif
     gl_FragColor = c;
 }
-"#;
+";
 
 /// Gaussian-blurred rounded box shadow (Evan Wallace's analytic approximation).
 /// The shadowed rectangle itself is cut out so translucent windows stay clean.
-const SHADOW: &str = r#"
+const SHADOW: &str = r"
 precision highp float;
 varying vec2 v_coords;
 uniform vec2 size;
@@ -187,7 +187,7 @@ void main() {
 #endif
     gl_FragColor = c;
 }
-"#;
+";
 
 #[derive(Debug, Clone)]
 pub struct Shaders {

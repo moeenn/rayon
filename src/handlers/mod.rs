@@ -2,6 +2,7 @@ mod compositor;
 pub mod foreign_toplevel;
 pub mod gamma;
 mod layer_shell;
+pub mod output_power;
 pub mod screencopy;
 mod session_lock;
 mod xdg_activation;
@@ -13,14 +14,13 @@ use std::os::fd::OwnedFd;
 
 use smithay::{
     backend::{allocator::dmabuf::Dmabuf, renderer::ImportDma},
-    delegate_data_control, delegate_data_device, delegate_dmabuf, delegate_output,
-    delegate_cursor_shape, delegate_primary_selection, delegate_seat, delegate_xdg_foreign,
+    delegate_cursor_shape, delegate_data_control, delegate_data_device, delegate_dmabuf,
+    delegate_output, delegate_primary_selection, delegate_seat, delegate_xdg_foreign,
     input::{Seat, SeatHandler, SeatState, pointer::CursorImageStatus},
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
     wayland::{
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         output::OutputHandler,
-        seat::WaylandFocus,
         selection::{
             SelectionHandler, SelectionSource, SelectionTarget,
             data_device::{
@@ -51,7 +51,7 @@ impl SeatHandler for Rayon {
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&KeyboardFocusTarget>) {
         let dh = &self.display_handle;
         let client = focused
-            .and_then(|f| f.wl_surface())
+            .and_then(smithay::wayland::seat::WaylandFocus::wl_surface)
             .and_then(|s| dh.get_client(s.id()).ok());
         set_data_device_focus(dh, seat, client.clone());
         set_primary_focus(dh, seat, client);

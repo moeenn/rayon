@@ -37,6 +37,7 @@ impl RoundedSurfaceElement {
 
     /// Builds the matrix mapping texture coordinates to coordinates normalized to the
     /// window geometry, so the shader knows where each fragment lies within the window.
+    #[expect(clippy::cast_possible_truncation, reason = "shader uniforms are f32")]
     fn input_to_geo(&self, dst: Rectangle<i32, Physical>) -> [f32; 9] {
         let buf = self.inner.buffer_size().to_f64();
         let src = self.inner.view().src;
@@ -92,6 +93,10 @@ impl Element for RoundedSurfaceElement {
 
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
         // Corners are transparent now; only keep the parts that cannot touch them.
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "radii are small whole numbers"
+        )]
         let r = self.radius.ceil() as i32;
         let geo = self.geometry.to_i32_round::<i32>();
         let safe = [
@@ -135,6 +140,7 @@ impl RenderElement<GlesRenderer> for RoundedSurfaceElement {
         damage: &[Rectangle<i32, Physical>],
         opaque_regions: &[Rectangle<i32, Physical>],
     ) -> Result<(), GlesError> {
+        #[expect(clippy::cast_possible_truncation, reason = "shader uniforms are f32")]
         let uniforms = vec![
             Uniform::new(
                 "geo_size",

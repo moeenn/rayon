@@ -32,7 +32,7 @@ impl TextRenderer {
     ) {
         let mut buffer = Buffer::new(&mut self.font_system, Metrics::new(size_px, line_height));
         buffer.set_wrap(Wrap::None);
-        buffer.set_size(Some(max_width as f32), Some(line_height));
+        buffer.set_size(Some(super::px(max_width)), Some(line_height));
         buffer.set_text(
             text,
             &Attrs::new().family(Family::Name(family)),
@@ -41,35 +41,46 @@ impl TextRenderer {
         );
 
         let rows = pixels.len() / stride;
-        let color = Color::rgb((color >> 16) as u8, (color >> 8) as u8, color as u8);
+        let [_, r, g, b] = color.to_be_bytes();
+        let color = Color::rgb(r, g, b);
         buffer.draw(
             &mut self.font_system,
             &mut self.cache,
             color,
             |x, y, w, h, c| {
-                let alpha = c.a() as u32;
+                let alpha = u32::from(c.a());
                 if alpha == 0 {
                     return;
                 }
-                for dy in 0..h as i32 {
-                    for dx in 0..w as i32 {
-                        let (px, py) = (x + dx, y + dy);
+                for dy in 0..h {
+                    for dx in 0..w {
+                        let (Some(px), Some(py)) =
+                            (x.checked_add_unsigned(dx), y.checked_add_unsigned(dy))
+                        else {
+                            continue;
+                        };
                         if px < 0 || px >= max_width || py < 0 {
                             continue;
                         }
-                        let (px, py) = ((x0 + px) as usize, (y0 + py) as usize);
+                        let (Ok(px), Ok(py)) = (usize::try_from(x0 + px), usize::try_from(y0 + py))
+                        else {
+                            continue;
+                        };
                         if px * 4 >= stride || py >= rows {
                             continue;
                         }
                         let i = py * stride + px * 4;
                         // Source-over blend of a premultiplied pixel (B, G, R, A byte order).
-                        let src =
-                            [c.b() as u32, c.g() as u32, c.r() as u32].map(|v| v * alpha / 255);
+                        let src = [u32::from(c.b()), u32::from(c.g()), u32::from(c.r())]
+                            .map(|v| v * alpha / 255);
                         let inv = 255 - alpha;
-                        pixels[i] = (src[0] + pixels[i] as u32 * inv / 255) as u8;
-                        pixels[i + 1] = (src[1] + pixels[i + 1] as u32 * inv / 255) as u8;
-                        pixels[i + 2] = (src[2] + pixels[i + 2] as u32 * inv / 255) as u8;
-                        pixels[i + 3] = (alpha + pixels[i + 3] as u32 * inv / 255) as u8;
+                        let blend = |src: u32, dst: u8| {
+                            u8::try_from(src + u32::from(dst) * inv / 255).unwrap_or(u8::MAX)
+                        };
+                        pixels[i] = blend(src[0], pixels[i]);
+                        pixels[i + 1] = blend(src[1], pixels[i + 1]);
+                        pixels[i + 2] = blend(src[2], pixels[i + 2]);
+                        pixels[i + 3] = blend(alpha, pixels[i + 3]);
                     }
                 }
             },

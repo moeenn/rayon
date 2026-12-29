@@ -72,12 +72,13 @@ impl Cursors {
             .iter()
             .filter_map(|&icon| Some((icon, CursorImage::from_theme(&theme, size, icon)?)))
             .collect();
-        let default = match images.iter().find(|(icon, _)| *icon == CursorIcon::Default) {
-            Some((_, image)) => image.clone(),
-            None => {
-                tracing::warn!("cursor theme not found, using fallback cursor");
-                CursorImage::fallback()
-            }
+        let default = if let Some((_, image)) =
+            images.iter().find(|(icon, _)| *icon == CursorIcon::Default)
+        {
+            image.clone()
+        } else {
+            tracing::warn!("cursor theme not found, using fallback cursor");
+            CursorImage::fallback()
         };
         Self { images, default }
     }
@@ -103,27 +104,33 @@ impl CursorImage {
             .find_map(|name| theme.load_icon(name))?;
         let data = std::fs::read(path).ok()?;
         let images = xcursor::parser::parse_xcursor(&data)?;
-        let image = images
-            .iter()
-            .min_by_key(|img| (img.size as i32 - size as i32).abs())?;
+        let image = images.iter().min_by_key(|img| img.size.abs_diff(size))?;
 
         let buffer = MemoryRenderBuffer::from_slice(
             &image.pixels_rgba,
             Fourcc::Abgr8888,
-            (image.width as i32, image.height as i32),
+            (
+                i32::try_from(image.width).ok()?,
+                i32::try_from(image.height).ok()?,
+            ),
             1,
             Transform::Normal,
             None,
         );
         Some(Self {
             buffer,
-            hotspot: (image.xhot as i32, image.yhot as i32).into(),
+            hotspot: (
+                i32::try_from(image.xhot).ok()?,
+                i32::try_from(image.yhot).ok()?,
+            )
+                .into(),
         })
     }
 
     /// A simple white arrow with a black outline.
     fn fallback() -> Self {
-        const SIZE: usize = 16;
+        const SIDE: i32 = 16;
+        const SIZE: usize = SIDE.unsigned_abs() as usize;
         let mut pixels = vec![0u8; SIZE * SIZE * 4];
         for y in 0..SIZE {
             for x in 0..=y.min(SIZE - 1) {
@@ -139,7 +146,7 @@ impl CursorImage {
         let buffer = MemoryRenderBuffer::from_slice(
             &pixels,
             Fourcc::Abgr8888,
-            (SIZE as i32, SIZE as i32),
+            (SIDE, SIDE),
             1,
             Transform::Normal,
             None,

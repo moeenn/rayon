@@ -7,10 +7,10 @@
 use smithay::{
     desktop::Window,
     output::Output,
-    utils::Rectangle,
     reexports::wayland_server::{
         Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, backend::ClientId,
     },
+    utils::Rectangle,
 };
 use wayland_protocols_wlr::foreign_toplevel::v1::server::{
     zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
@@ -98,7 +98,107 @@ fn encode_states(states: &[u32]) -> Vec<u8> {
     bytes
 }
 
+/// Tells the client whatever changed about a window since it was last told.
+fn update_toplevel(toplevel: &mut ManagerToplevel, info: &ToplevelInfo, client: &Client) {
+    let Some(handle) = toplevel.handle.clone() else {
+        return;
+    };
+    let mut changed = false;
+
+    if toplevel.title != info.title {
+        toplevel.title.clone_from(&info.title);
+        handle.title(info.title.clone());
+        changed = true;
+    }
+    if toplevel.app_id != info.app_id {
+        toplevel.app_id.clone_from(&info.app_id);
+        handle.app_id(info.app_id.clone());
+        changed = true;
+    }
+    if toplevel.states != info.states {
+        toplevel.states.clone_from(&info.states);
+        handle.state(encode_states(&info.states));
+        changed = true;
+    }
+
+    let previous = std::mem::take(&mut toplevel.outputs);
+    for output in previous {
+        if info.outputs.contains(&output) {
+            toplevel.outputs.push(output);
+        } else if let Some(wl_output) = output.client_outputs(client).next() {
+            handle.output_leave(&wl_output);
+            changed = true;
+        }
+    }
+    for output in &info.outputs {
+        if toplevel.outputs.contains(output) {
+            continue;
+        }
+        if let Some(wl_output) = output.client_outputs(client).next() {
+            handle.output_enter(&wl_output);
+            toplevel.outputs.push(output.clone());
+            changed = true;
+        }
+    }
+
+    if changed {
+        handle.done();
+    }
+}
+
 impl Rayon {
+    /// What foreign toplevel clients should currently see for `window`.
+    fn toplevel_info(&self, window: Window, focused: Option<&Window>) -> ToplevelInfo {
+        let mapped = self.space.element_location(&window).is_some();
+        let minimized = window.with_state(|s| s.minimized);
+        // Taskbars only list toplevels on their own output, so minimized windows
+        // of the current workspace keep the outputs of where they were last shown.
+        let listed = mapped || (minimized && self.workspaces.current().windows.contains(&window));
+        let outputs = if mapped {
+            self.space.outputs_for_element(&window)
+        } else if listed {
+            let last = Rectangle::new(window.with_state(|s| s.location), window.geometry().size);
+            self.space
+                .outputs()
+                .filter(|o| {
+                    self.space
+                        .output_geometry(o)
+                        .is_some_and(|geo| geo.overlaps(last))
+                })
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let outputs = if outputs.is_empty() && listed {
+            self.space.outputs().cloned().collect()
+        } else {
+            outputs
+        };
+
+        let mut states = Vec::new();
+        if window.is_maximized() {
+            states.push(STATE_MAXIMIZED);
+        }
+        if minimized {
+            states.push(STATE_MINIMIZED);
+        }
+        if focused == Some(&window) {
+            states.push(STATE_ACTIVATED);
+        }
+        if window.is_fullscreen() {
+            states.push(STATE_FULLSCREEN);
+        }
+
+        ToplevelInfo {
+            title: window.title(),
+            app_id: window.app_id(),
+            states,
+            outputs,
+            window,
+        }
+    }
+
     /// Brings the state advertised to foreign toplevel clients up to date with the
     /// compositor's windows. Sends the initial `toplevel` event for newly opened
     /// windows and `closed` for windows that have gone away.
@@ -107,60 +207,7 @@ impl Rayon {
         let windows: Vec<Window> = self.workspaces.all_windows().cloned().collect();
         let infos: Vec<ToplevelInfo> = windows
             .into_iter()
-            .map(|window| {
-                let mapped = self.space.element_location(&window).is_some();
-                let minimized = window.with_state(|s| s.minimized);
-                // Taskbars only list toplevels on their own output, so minimized windows
-                // of the current workspace keep the outputs of where they were last shown.
-                let listed = mapped
-                    || (minimized && self.workspaces.current().windows.contains(&window));
-                let outputs = if mapped {
-                    self.space.outputs_for_element(&window)
-                } else if listed {
-                    let last = Rectangle::new(
-                        window.with_state(|s| s.location),
-                        window.geometry().size,
-                    );
-                    self.space
-                        .outputs()
-                        .filter(|o| {
-                            self.space
-                                .output_geometry(o)
-                                .is_some_and(|geo| geo.overlaps(last))
-                        })
-                        .cloned()
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                let outputs = if outputs.is_empty() && listed {
-                    self.space.outputs().cloned().collect()
-                } else {
-                    outputs
-                };
-
-                let mut states = Vec::new();
-                if window.is_maximized() {
-                    states.push(STATE_MAXIMIZED);
-                }
-                if minimized {
-                    states.push(STATE_MINIMIZED);
-                }
-                if focused.as_ref() == Some(&window) {
-                    states.push(STATE_ACTIVATED);
-                }
-                if window.is_fullscreen() {
-                    states.push(STATE_FULLSCREEN);
-                }
-
-                ToplevelInfo {
-                    title: window.title(),
-                    app_id: window.app_id(),
-                    states,
-                    outputs,
-                    window,
-                }
-            })
+            .map(|window| self.toplevel_info(window, focused.as_ref()))
             .collect();
 
         let dh = self.display_handle.clone();
@@ -196,50 +243,7 @@ impl Rayon {
                     .iter_mut()
                     .find(|t| t.window == info.window)
                 {
-                    let Some(handle) = toplevel.handle.clone() else {
-                        continue;
-                    };
-                    let mut changed = false;
-
-                    if toplevel.title != info.title {
-                        toplevel.title = info.title.clone();
-                        handle.title(info.title.clone());
-                        changed = true;
-                    }
-                    if toplevel.app_id != info.app_id {
-                        toplevel.app_id = info.app_id.clone();
-                        handle.app_id(info.app_id.clone());
-                        changed = true;
-                    }
-                    if toplevel.states != info.states {
-                        toplevel.states = info.states.clone();
-                        handle.state(encode_states(&info.states));
-                        changed = true;
-                    }
-
-                    let previous = std::mem::take(&mut toplevel.outputs);
-                    for output in previous {
-                        if info.outputs.contains(&output) {
-                            toplevel.outputs.push(output);
-                        } else if let Some(wl_output) = output.client_outputs(&client).next() {
-                            handle.output_leave(&wl_output);
-                            changed = true;
-                        }
-                    }
-                    for output in &info.outputs {
-                        if toplevel.outputs.contains(output) {
-                            continue;
-                        }
-                        if let Some(wl_output) = output.client_outputs(&client).next() {
-                            handle.output_enter(&wl_output);
-                            toplevel.outputs.push(output.clone());
-                            changed = true;
-                        }
-                    }
-
-                    if changed {
-                        handle.done();
-                    }
+                    update_toplevel(toplevel, info, &client);
                     continue;
                 }
 
@@ -346,15 +350,12 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for Rayon {
         _dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
-        match request {
-            zwlr_foreign_toplevel_manager_v1::Request::Stop => {
-                state
-                    .foreign_toplevel_state
-                    .managers
-                    .retain(|m| m.resource != *resource);
-                resource.finished();
-            }
-            _ => {}
+        if let zwlr_foreign_toplevel_manager_v1::Request::Stop = request {
+            state
+                .foreign_toplevel_state
+                .managers
+                .retain(|m| m.resource != *resource);
+            resource.finished();
         }
     }
 
@@ -424,7 +425,6 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Rayon {
                     window.close();
                 }
             }
-            zwlr_foreign_toplevel_handle_v1::Request::SetRectangle { .. } => {}
             zwlr_foreign_toplevel_handle_v1::Request::SetFullscreen { .. } => {
                 if let Some(window) = window {
                     state.set_fullscreen(&window, true);
@@ -435,7 +435,7 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for Rayon {
                     state.set_fullscreen(&window, false);
                 }
             }
-            zwlr_foreign_toplevel_handle_v1::Request::Destroy => {}
+            // SetRectangle (minimize animation targets) and Destroy need nothing.
             _ => {}
         }
     }

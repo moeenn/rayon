@@ -54,10 +54,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         backend::winit::run(&mut event_loop, &mut state)?;
         #[cfg(not(feature = "nested"))]
         return Err("built without the `nested` feature".into());
-    } else {
-        backend::udev::run(&mut event_loop, &mut state)?;
-        state.pending_startup_commands = true;
     }
+    backend::udev::run(&mut event_loop, &mut state)?;
+    state.pending_startup_commands = true;
 
     tracing::info!(
         "listening on WAYLAND_DISPLAY={}",

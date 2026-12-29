@@ -140,7 +140,7 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for Rayon {
                 copied: AtomicBool::new(false),
             },
         );
-        let (w, h) = (region.size.w as u32, region.size.h as u32);
+        let (w, h) = (region.size.w.unsigned_abs(), region.size.h.unsigned_abs());
         frame.buffer(wl_shm::Format::Xrgb8888, w, h, w * 4);
         if frame.version() >= 3 {
             frame.buffer_done();
@@ -158,10 +158,10 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for Rayon {
         _dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, Self>,
     ) {
-        let buffer = match request {
-            zwlr_screencopy_frame_v1::Request::Copy { buffer }
-            | zwlr_screencopy_frame_v1::Request::CopyWithDamage { buffer } => buffer,
-            _ => return,
+        let (zwlr_screencopy_frame_v1::Request::Copy { buffer }
+        | zwlr_screencopy_frame_v1::Request::CopyWithDamage { buffer }) = request
+        else {
+            return;
         };
         if data.copied.swap(true, Ordering::SeqCst) {
             frame.post_error(
@@ -204,8 +204,10 @@ impl Rayon {
                     copy.frame.flags(zwlr_screencopy_frame_v1::Flags::empty());
                     let now: std::time::Duration = Clock::<Monotonic>::new().now().into();
                     let secs = now.as_secs();
-                    copy.frame
-                        .ready((secs >> 32) as u32, secs as u32, now.subsec_nanos());
+                    // The protocol splits seconds into high and low words.
+                    #[expect(clippy::cast_possible_truncation)]
+                    let (hi, lo) = ((secs >> 32) as u32, secs as u32);
+                    copy.frame.ready(hi, lo, now.subsec_nanos());
                 }
                 Err(err) => {
                     tracing::warn!("screencopy failed: {err}");
@@ -245,17 +247,23 @@ impl Rayon {
         drop(target);
         let pixels = renderer.map_texture(&mapping)?;
 
-        let (w, h) = (region.size.w as usize, region.size.h as usize);
+        let (w, h) = (
+            usize::try_from(region.size.w).unwrap_or(0),
+            usize::try_from(region.size.h).unwrap_or(0),
+        );
         with_buffer_contents_mut(&copy.buffer, |ptr, len, info| {
             let valid_format = matches!(
                 info.format,
                 wl_shm::Format::Xrgb8888 | wl_shm::Format::Argb8888
             );
-            let stride = info.stride as usize;
-            let offset = info.offset as usize;
+            let (Ok(stride), Ok(offset)) =
+                (usize::try_from(info.stride), usize::try_from(info.offset))
+            else {
+                return Err("client buffer does not match the advertised format");
+            };
             if !valid_format
-                || info.width as usize != w
-                || info.height as usize != h
+                || usize::try_from(info.width) != Ok(w)
+                || usize::try_from(info.height) != Ok(h)
                 || stride < w * 4
                 || offset + stride * h > len
             {
@@ -270,7 +278,7 @@ impl Rayon {
                     .as_chunks::<4>()
                     .0
                     .iter()
-                    .zip(dst_row.chunks_exact_mut(4))
+                    .zip(dst_row.as_chunks_mut::<4>().0)
                 {
                     // RGBA bytes to little-endian XRGB8888 (B, G, R, X).
                     d.copy_from_slice(&[s[2], s[1], s[0], 0xff]);

@@ -64,7 +64,9 @@ impl WindowExt for Window {
     }
 
     fn is_decorated(&self) -> bool {
-        let override_redirect = self.x11_surface().is_some_and(|x| x.is_override_redirect());
+        let override_redirect = self
+            .x11_surface()
+            .is_some_and(smithay::xwayland::X11Surface::is_override_redirect);
         !override_redirect && !self.is_fullscreen()
     }
 

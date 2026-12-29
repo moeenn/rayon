@@ -108,10 +108,11 @@ impl Rayon {
     pub fn start_key_repeat(&mut self, action: Action) {
         self.stop_key_repeat();
         let delay = Duration::from_millis(config::REPEAT_DELAY as u64);
-        let interval = Duration::from_millis(1000 / config::REPEAT_RATE.max(1) as u64);
+        let interval =
+            Duration::from_millis(1000 / u64::from(config::REPEAT_RATE.max(1).unsigned_abs()));
         let token =
             self.loop_handle
-                .insert_source(Timer::from_duration(delay), move |_, _, state| {
+                .insert_source(Timer::from_duration(delay), move |_, (), state| {
                     state.run_action(action);
                     TimeoutAction::ToDuration(interval)
                 });
@@ -133,7 +134,7 @@ impl Rayon {
         }
         let timeout =
             Timer::from_duration(Duration::from_millis(config::WORKSPACE_INDICATOR_TIMEOUT));
-        let token = self.loop_handle.insert_source(timeout, |_, _, state| {
+        let token = self.loop_handle.insert_source(timeout, |_, (), state| {
             if let Some(indicator) = &mut state.workspace_indicator {
                 indicator.expired = true;
             }
@@ -145,7 +146,7 @@ impl Rayon {
                 self.workspace_indicator = Some(WorkspaceIndicator {
                     timer,
                     expired: false,
-                })
+                });
             }
             Err(err) => tracing::warn!("failed to show workspace indicator: {}", err.error),
         }
@@ -243,20 +244,17 @@ impl Rayon {
         if window.is_fullscreen() {
             return;
         }
-        match window.with_state(|s| s.saved_geometry.take()) {
-            Some(saved) => {
-                window.request_geometry(saved, false);
-                self.move_window(window, saved.loc);
-            }
-            None => {
-                let Some(current) = self.space.element_geometry(window) else {
-                    return;
-                };
-                window.with_state(|s| s.saved_geometry = Some(current));
-                let area = self.usable_area();
-                window.request_geometry(area, true);
-                self.move_window(window, area.loc);
-            }
+        if let Some(saved) = window.with_state(|s| s.saved_geometry.take()) {
+            window.request_geometry(saved, false);
+            self.move_window(window, saved.loc);
+        } else {
+            let Some(current) = self.space.element_geometry(window) else {
+                return;
+            };
+            window.with_state(|s| s.saved_geometry = Some(current));
+            let area = self.usable_area();
+            window.request_geometry(area, true);
+            self.move_window(window, area.loc);
         }
         self.sync_foreign_toplevels();
     }
@@ -380,18 +378,15 @@ impl Rayon {
     }
 
     fn switcher_next(&mut self) {
-        match &mut self.switcher {
-            Some(switcher) => {
-                switcher.selected = (switcher.selected + 1) % switcher.windows.len();
+        if let Some(switcher) = &mut self.switcher {
+            switcher.selected = (switcher.selected + 1) % switcher.windows.len();
+        } else {
+            let windows = self.workspaces.current().windows.clone();
+            if windows.is_empty() {
+                return;
             }
-            None => {
-                let windows = self.workspaces.current().windows.clone();
-                if windows.is_empty() {
-                    return;
-                }
-                let selected = if windows.len() > 1 { 1 } else { 0 };
-                self.switcher = Some(Switcher { windows, selected });
-            }
+            let selected = usize::from(windows.len() > 1);
+            self.switcher = Some(Switcher { windows, selected });
         }
     }
 

@@ -13,6 +13,10 @@ use smithay::{
 
 use crate::state::Rayon;
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a single Backend lives for the whole session; boxing would only add an indirection"
+)]
 pub enum Backend {
     /// Placeholder while a backend's data is temporarily taken out of the state.
     None,
@@ -32,16 +36,25 @@ impl Backend {
     }
 
     pub fn gamma_size(&self) -> Option<u32> {
-        match self {
-            Self::Udev(data) => data.gamma_size(),
-            _ => None,
+        if let Self::Udev(data) = self {
+            data.gamma_size()
+        } else {
+            None
         }
     }
 
     pub fn set_gamma(&mut self, r: &[u16], g: &[u16], b: &[u16]) -> bool {
-        match self {
-            Self::Udev(data) => data.set_gamma(r, g, b),
-            _ => false,
+        if let Self::Udev(data) = self {
+            data.set_gamma(r, g, b)
+        } else {
+            false
+        }
+    }
+
+    /// Blanks or relights the monitor; the nested backend has none to blank.
+    pub fn set_output_power(&mut self, on: bool) {
+        if let Self::Udev(data) = self {
+            data.set_output_power(on);
         }
     }
 

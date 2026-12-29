@@ -36,7 +36,7 @@ impl SessionLockHandler for Rayon {
         if let Some(mode) = output.current_mode() {
             let size = mode.size.to_logical(output.current_scale().integer_scale());
             surface.with_pending_state(|state| {
-                state.size = Some((size.w as u32, size.h as u32).into());
+                state.size = Some((size.w.unsigned_abs(), size.h.unsigned_abs()).into());
             });
         }
         surface.send_configure();

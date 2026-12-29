@@ -92,11 +92,11 @@ impl KeyboardTarget<Rayon> for KeyboardFocusTarget {
         keys: Vec<KeysymHandle<'_>>,
         serial: Serial,
     ) {
-        forward!(self, enter(seat, data, keys, serial))
+        forward!(self, enter(seat, data, keys, serial));
     }
 
     fn leave(&self, seat: &Seat<Rayon>, data: &mut Rayon, serial: Serial) {
-        forward!(self, leave(seat, data, serial))
+        forward!(self, leave(seat, data, serial));
     }
 
     fn key(
@@ -108,7 +108,7 @@ impl KeyboardTarget<Rayon> for KeyboardFocusTarget {
         serial: Serial,
         time: u32,
     ) {
-        forward!(self, key(seat, data, key, state, serial, time))
+        forward!(self, key(seat, data, key, state, serial, time));
     }
 
     fn modifiers(
@@ -118,6 +118,6 @@ impl KeyboardTarget<Rayon> for KeyboardFocusTarget {
         modifiers: ModifiersState,
         serial: Serial,
     ) {
-        forward!(self, modifiers(seat, data, modifiers, serial))
+        forward!(self, modifiers(seat, data, modifiers, serial));
     }
 }

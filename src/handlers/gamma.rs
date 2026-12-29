@@ -125,7 +125,10 @@ impl Rayon {
             return;
         };
         let ramp: Vec<u16> = (0..size)
-            .map(|i| (i as u64 * 0xffff / (size as u64 - 1).max(1)) as u16)
+            .map(|i| {
+                u16::try_from(u64::from(i) * 0xffff / (u64::from(size) - 1).max(1))
+                    .unwrap_or(u16::MAX)
+            })
             .collect();
         self.backend.set_gamma(&ramp, &ramp, &ramp);
     }

@@ -333,7 +333,10 @@ mod tests {
         };
         let size = Size::from((350, 250));
         assert_eq!(anchor(Edges::TOP_LEFT).location(size), (150, 150).into());
-        assert_eq!(anchor(Edges::BOTTOM_RIGHT).location(size), (100, 100).into());
+        assert_eq!(
+            anchor(Edges::BOTTOM_RIGHT).location(size),
+            (100, 100).into()
+        );
         assert_eq!(anchor(Edges::TOP_RIGHT).location(size), (100, 150).into());
     }
 }

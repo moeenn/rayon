@@ -28,7 +28,7 @@ use smithay::{
             EventLoop,
             timer::{TimeoutAction, Timer},
         },
-        drm::control::{Device as ControlDevice, ModeTypeFlags, connector, crtc},
+        drm::control::{self, Device as ControlDevice, ModeTypeFlags, connector, crtc},
         input::Libinput,
         rustix::fs::OFlags,
     },
@@ -76,6 +76,18 @@ impl UdevData {
         }
     }
 
+    /// Turning off disables the CRTC; turning on happens on the next rendered frame, which
+    /// commits the full state again.
+    pub fn set_output_power(&mut self, on: bool) {
+        if on || !self.session.is_active() {
+            return;
+        }
+        if let Err(err) = self.surface.compositor.clear() {
+            tracing::warn!("failed to turn off the monitor: {err}");
+        }
+        self.surface.frame_pending = false;
+    }
+
     pub fn change_vt(&mut self, vt: i32) {
         if let Err(err) = self.session.change_vt(vt) {
             tracing::warn!("failed to switch to VT {vt}: {err}");
@@ -115,7 +127,85 @@ pub fn run(
         .dmabuf_state
         .create_global_with_default_feedback::<Rayon>(&state.display_handle, &feedback);
 
-    // Pick the first connected monitor and its preferred mode.
+    let (connector, drm_mode, crtc) = pick_monitor(&drm_fd)?;
+
+    let output = create_output(state, &connector, drm_mode);
+    let mode = Mode::from(drm_mode);
+
+    let drm_surface = drm.create_surface(crtc, drm_mode, &[connector.handle()])?;
+    let allocator = GbmAllocator::new(
+        gbm.clone(),
+        GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+    );
+    let exporter = GbmFramebufferExporter::new(gbm.clone(), Some(node));
+    let render_formats = renderer.egl_context().dmabuf_render_formats().clone();
+    let compositor = DrmCompositor::new(
+        &output,
+        drm_surface,
+        None,
+        allocator,
+        exporter,
+        [Fourcc::Argb8888, Fourcc::Xrgb8888],
+        render_formats,
+        drm.cursor_size(),
+        Some(gbm),
+    )?;
+
+    let refresh = u64::from(mode.refresh.max(1).unsigned_abs());
+    let surface = OutputSurface {
+        output,
+        compositor,
+        crtc,
+        frame_pending: false,
+        refresh_interval: Duration::from_micros(1_000_000_000 / refresh),
+    };
+
+    let mut libinput = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
+    libinput
+        .udev_assign_seat(&session.seat())
+        .map_err(|()| "failed to assign libinput seat")?;
+    let input_backend = LibinputInputBackend::new(libinput.clone());
+
+    let handle = event_loop.handle();
+    handle
+        .insert_source(input_backend, |mut event, (), state| {
+            if let smithay::backend::input::InputEvent::DeviceAdded { device } = &mut event {
+                configure_input_device(device);
+            }
+            state.process_input_event(event);
+        })
+        .map_err(|e| e.error)?;
+
+    handle
+        .insert_source(drm_notifier, |event, _, state| match event {
+            DrmEvent::VBlank(_crtc) => on_vblank(state),
+            DrmEvent::Error(err) => tracing::error!("DRM error: {err}"),
+        })
+        .map_err(|e| e.error)?;
+
+    handle
+        .insert_source(session_notifier, |event, (), state| {
+            on_session_event(state, event);
+        })
+        .map_err(|e| e.error)?;
+
+    state.backend = Backend::Udev(UdevData {
+        session,
+        renderer,
+        drm,
+        drm_fd,
+        libinput,
+        surface,
+        render_scheduled: false,
+    });
+    schedule_render(state);
+    Ok(())
+}
+
+/// Picks the first connected monitor, its preferred mode and a CRTC to drive it.
+fn pick_monitor(
+    drm_fd: &DrmDeviceFd,
+) -> Result<(connector::Info, control::Mode, crtc::Handle), Box<dyn std::error::Error>> {
     let resources = drm_fd.resource_handles()?;
     let connector = resources
         .connectors()
@@ -137,7 +227,15 @@ pub fn run(
         .flat_map(|encoder| resources.filter_crtcs(encoder.possible_crtcs()))
         .next()
         .ok_or("no CRTC for monitor")?;
+    Ok((connector, drm_mode, crtc))
+}
 
+/// Advertises the monitor to clients and maps it at the origin of the space.
+fn create_output(
+    state: &mut Rayon,
+    connector: &connector::Info,
+    drm_mode: control::Mode,
+) -> Output {
     let name = format!(
         "{}-{}",
         connector.interface().as_str(),
@@ -147,7 +245,11 @@ pub fn run(
     let output = Output::new(
         name.clone(),
         PhysicalProperties {
-            size: (width_mm as i32, height_mm as i32).into(),
+            size: (
+                i32::try_from(width_mm).unwrap_or(0),
+                i32::try_from(height_mm).unwrap_or(0),
+            )
+                .into(),
             subpixel: Subpixel::Unknown,
             make: "Unknown".into(),
             model: name,
@@ -163,99 +265,42 @@ pub fn run(
     );
     output.set_preferred(mode);
     state.space.map_output(&output, (0, 0));
+    output
+}
 
-    let drm_surface = drm.create_surface(crtc, drm_mode, &[connector.handle()])?;
-    let allocator = GbmAllocator::new(
-        gbm.clone(),
-        GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-    );
-    let exporter = GbmFramebufferExporter::new(gbm.clone(), Some(node));
-    let render_formats = renderer.egl_context().dmabuf_render_formats().clone();
-    let compositor = DrmCompositor::new(
-        &output,
-        drm_surface,
-        None,
-        allocator,
-        exporter,
-        [Fourcc::Argb8888, Fourcc::Xrgb8888],
-        render_formats,
-        drm.cursor_size(),
-        Some(gbm),
-    )?;
-
-    let refresh = mode.refresh.max(1) as u64;
-    let surface = OutputSurface {
-        output,
-        compositor,
-        crtc,
-        frame_pending: false,
-        refresh_interval: Duration::from_micros(1_000_000_000 / refresh),
-    };
-
-    let mut libinput = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
-    libinput
-        .udev_assign_seat(&session.seat())
-        .map_err(|()| "failed to assign libinput seat")?;
-    let input_backend = LibinputInputBackend::new(libinput.clone());
-
-    let handle = event_loop.handle();
-    handle
-        .insert_source(input_backend, |mut event, _, state| {
-            if let smithay::backend::input::InputEvent::DeviceAdded { device } = &mut event {
-                configure_input_device(device);
+/// Releases devices when switching away from the VT and takes them back on return.
+fn on_session_event(state: &mut Rayon, event: SessionEvent) {
+    match event {
+        SessionEvent::PauseSession => {
+            if let Backend::Udev(data) = &mut state.backend {
+                tracing::info!("session paused");
+                data.libinput.suspend();
+                data.drm.pause();
             }
-            state.process_input_event(event);
-        })
-        .map_err(|e| e.error)?;
-
-    handle
-        .insert_source(drm_notifier, |event, _, state| match event {
-            DrmEvent::VBlank(_crtc) => on_vblank(state),
-            DrmEvent::Error(err) => tracing::error!("DRM error: {err}"),
-        })
-        .map_err(|e| e.error)?;
-
-    handle
-        .insert_source(session_notifier, |event, _, state| match event {
-            SessionEvent::PauseSession => {
-                if let Backend::Udev(data) = &mut state.backend {
-                    tracing::info!("session paused");
-                    data.libinput.suspend();
-                    data.drm.pause();
+        }
+        SessionEvent::ActivateSession => {
+            if let Backend::Udev(data) = &mut state.backend {
+                tracing::info!("session resumed");
+                if data.libinput.resume().is_err() {
+                    tracing::error!("failed to resume libinput");
+                }
+                if let Err(err) = data.drm.activate(false) {
+                    tracing::error!("failed to activate DRM device: {err}");
+                }
+                if let Err(err) = data.surface.compositor.reset_state() {
+                    tracing::warn!("failed to reset DRM state: {err}");
+                }
+                data.surface.frame_pending = false;
+                // The CRTC is lit again by `reset_state`; keep it dark if it was off.
+                if !state.output_power_state.on {
+                    data.set_output_power(false);
                 }
             }
-            SessionEvent::ActivateSession => {
-                if let Backend::Udev(data) = &mut state.backend {
-                    tracing::info!("session resumed");
-                    if data.libinput.resume().is_err() {
-                        tracing::error!("failed to resume libinput");
-                    }
-                    if let Err(err) = data.drm.activate(false) {
-                        tracing::error!("failed to activate DRM device: {err}");
-                    }
-                    if let Err(err) = data.surface.compositor.reset_state() {
-                        tracing::warn!("failed to reset DRM state: {err}");
-                    }
-                    data.surface.frame_pending = false;
-                }
-                // The CRTC's gamma table was reset; let the client set it again.
-                state.gamma_control_lost();
-                schedule_render(state);
-            }
-        })
-        .map_err(|e| e.error)?;
-
-    state.backend = Backend::Udev(UdevData {
-        session,
-        renderer,
-        drm,
-        drm_fd,
-        libinput,
-        surface,
-        render_scheduled: false,
-    });
-    schedule_render(state);
-    Ok(())
+            // The CRTC's gamma table was reset; let the client set it again.
+            state.gamma_control_lost();
+            schedule_render(state);
+        }
+    }
 }
 
 /// Prefers logind over seatd: login managers like SDDM track the session through logind, and
@@ -314,7 +359,7 @@ fn render(state: &mut Rayon) {
     };
     data.render_scheduled = false;
 
-    if !data.session.is_active() || data.surface.frame_pending {
+    if !data.session.is_active() || data.surface.frame_pending || !state.output_power_state.on {
         state.backend = Backend::Udev(data);
         return;
     }
@@ -350,7 +395,7 @@ fn render(state: &mut Rayon) {
     if !queued {
         data.render_scheduled = true;
         let timer = Timer::from_duration(data.surface.refresh_interval);
-        let inserted = state.loop_handle.insert_source(timer, |_, _, state| {
+        let inserted = state.loop_handle.insert_source(timer, |_, (), state| {
             if let Backend::Udev(data) = &mut state.backend {
                 data.render_scheduled = false;
             }

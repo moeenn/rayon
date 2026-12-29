@@ -63,7 +63,7 @@ impl XwmHandler for Rayon {
         // Clients may ask for fullscreen through `_NET_WM_STATE` before mapping.
         let wants_fullscreen = surface.is_fullscreen();
         let window = Window::new_x11_window(surface);
-        self.place_new_window(window.clone());
+        self.place_new_window(&window);
         if wants_fullscreen {
             self.set_fullscreen(&window, true);
         }
@@ -117,10 +117,10 @@ impl XwmHandler for Rayon {
             geo.loc.y = y.unwrap_or(geo.loc.y);
         }
         if let Some(w) = w {
-            geo.size.w = w as i32;
+            geo.size.w = i32::try_from(w).unwrap_or(i32::MAX);
         }
         if let Some(h) = h {
-            geo.size.h = h as i32;
+            geo.size.h = i32::try_from(h).unwrap_or(i32::MAX);
         }
         let _ = surface.configure(geo);
     }
@@ -216,10 +216,10 @@ impl XwmHandler for Rayon {
     fn new_selection(&mut self, _xwm: XwmId, selection: SelectionTarget, mime_types: Vec<String>) {
         match selection {
             SelectionTarget::Clipboard => {
-                set_data_device_selection(&self.display_handle, &self.seat, mime_types, ())
+                set_data_device_selection(&self.display_handle, &self.seat, mime_types, ());
             }
             SelectionTarget::Primary => {
-                set_primary_selection(&self.display_handle, &self.seat, mime_types, ())
+                set_primary_selection(&self.display_handle, &self.seat, mime_types, ());
             }
         }
     }

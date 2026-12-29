@@ -7,16 +7,16 @@ use crate::actions::{Action, Direction};
 pub const BORDER_RADIUS: f32 = 8.0;
 pub const BORDER_WIDTH: i32 = 0;
 pub const WINDOW_GAP: i32 = 12;
-pub const ACTIVE_BORDER_COLOR: u32 = 0x285577;
-pub const INACTIVE_BORDER_COLOR: u32 = 0x323232;
-pub const BACKGROUND_COLOR: u32 = 0x1a1a1a;
+pub const ACTIVE_BORDER_COLOR: u32 = 0x0028_5577;
+pub const INACTIVE_BORDER_COLOR: u32 = 0x0032_3232;
+pub const BACKGROUND_COLOR: u32 = 0x001a_1a1a;
 
 // Shadows follow labwc's default theme: size is the blur extent in pixels,
 // colors are 0xRRGGBBAA.
 pub const ACTIVE_SHADOW_SIZE: i32 = 60;
-pub const ACTIVE_SHADOW_COLOR: u32 = 0x00000060;
+pub const ACTIVE_SHADOW_COLOR: u32 = 0x0000_0060;
 pub const INACTIVE_SHADOW_SIZE: i32 = 40;
-pub const INACTIVE_SHADOW_COLOR: u32 = 0x00000040;
+pub const INACTIVE_SHADOW_COLOR: u32 = 0x0000_0040;
 
 /// Key repeat: delay before repeating starts (ms) and repeats per second.
 pub const REPEAT_DELAY: i32 = 250;
@@ -38,10 +38,10 @@ pub const RESIZE_HANDLE_SIZE: i32 = 5;
 pub const SWITCHER_FONT: &str = "JetBrains Mono";
 pub const SWITCHER_FONT_SIZE: f32 = 10.0;
 pub const SWITCHER_WIDTH: i32 = 600;
-pub const SWITCHER_BG: u32 = 0x323232;
-pub const SWITCHER_FG: u32 = 0xffffff;
-pub const SWITCHER_SELECTED_BG: u32 = 0x285577;
-pub const SWITCHER_SELECTED_FG: u32 = 0xffffff;
+pub const SWITCHER_BG: u32 = 0x0032_3232;
+pub const SWITCHER_FG: u32 = 0x00ff_ffff;
+pub const SWITCHER_SELECTED_BG: u32 = 0x0028_5577;
+pub const SWITCHER_SELECTED_FG: u32 = 0x00ff_ffff;
 pub const SWITCHER_PADDING: i32 = 8;
 pub const SWITCHER_ROW_HEIGHT: i32 = 28;
 /// Horizontal space between a row's edge, its window icon and its title.
@@ -117,7 +117,7 @@ pub const KEYBINDINGS: &[Keybinding] = &[
     bind(LOGO, k::KEY_t, Action::Spawn("footclient")),
     bind(ALT, k::KEY_p, Action::Spawn("fuzzel")),
     bind(LOGO, k::KEY_e, Action::Spawn("thunar")),
-    bind(LOGO, k::KEY_l, Action::Spawn("swaylock -c 000000")),
+    bind(LOGO, k::KEY_l, Action::Spawn("lock-screen")),
     bind(0, k::KEY_Print, Action::Spawn("screenshot region")),
     bind(SHIFT, k::KEY_Print, Action::Spawn("screenshot copy")),
     bind(
@@ -148,16 +148,18 @@ pub const KEYBINDINGS: &[Keybinding] = &[
 ];
 
 /// Converts a `0xRRGGBB` color into normalized RGBA.
-pub const fn rgba(color: u32, alpha: f32) -> [f32; 4] {
+pub fn rgba(color: u32, alpha: f32) -> [f32; 4] {
+    let [_, r, g, b] = color.to_be_bytes();
     [
-        ((color >> 16) & 0xff) as f32 / 255.0,
-        ((color >> 8) & 0xff) as f32 / 255.0,
-        (color & 0xff) as f32 / 255.0,
+        f32::from(r) / 255.0,
+        f32::from(g) / 255.0,
+        f32::from(b) / 255.0,
         alpha,
     ]
 }
 
 /// Converts a `0xRRGGBBAA` color into normalized RGBA.
-pub const fn rgba8(color: u32) -> [f32; 4] {
-    rgba(color >> 8, (color & 0xff) as f32 / 255.0)
+pub fn rgba8(color: u32) -> [f32; 4] {
+    let [.., a] = color.to_be_bytes();
+    rgba(color >> 8, f32::from(a) / 255.0)
 }

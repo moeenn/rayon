@@ -64,7 +64,7 @@ pub fn run(
 
     event_loop
         .handle()
-        .insert_source(winit, move |event, _, state| match event {
+        .insert_source(winit, move |event, (), state| match event {
             WinitEvent::Resized { size, .. } => {
                 if let Backend::Winit(data) = &state.backend {
                     let mode = Mode {
@@ -78,7 +78,7 @@ pub fn run(
             WinitEvent::Input(event) => state.process_input_event(event),
             WinitEvent::Redraw => render(state),
             WinitEvent::CloseRequested => state.loop_signal.stop(),
-            _ => {}
+            WinitEvent::Focus(_) => {}
         })
         .map_err(|err| err.error)?;
 

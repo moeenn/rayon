@@ -51,22 +51,22 @@ enum Under {
 impl Rayon {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
         match event {
-            InputEvent::Keyboard { event } => self.on_keyboard::<I>(event),
-            InputEvent::PointerMotion { event } => self.on_pointer_motion_relative::<I>(event),
+            InputEvent::Keyboard { event } => self.on_keyboard::<I>(&event),
+            InputEvent::PointerMotion { event } => self.on_pointer_motion_relative::<I>(&event),
             InputEvent::PointerMotionAbsolute { event } => {
                 let area = self.output_area();
                 let pos = event.position_transformed(area.size) + area.loc.to_f64();
                 self.on_pointer_motion(pos, event.time_msec());
             }
-            InputEvent::PointerButton { event } => self.on_pointer_button::<I>(event),
-            InputEvent::PointerAxis { event } => self.on_pointer_axis::<I>(event),
+            InputEvent::PointerButton { event } => self.on_pointer_button::<I>(&event),
+            InputEvent::PointerAxis { event } => self.on_pointer_axis::<I>(&event),
             _ => {}
         }
     }
 
-    fn on_keyboard<I: InputBackend>(&mut self, event: I::KeyboardKeyEvent) {
+    fn on_keyboard<I: InputBackend>(&mut self, event: &I::KeyboardKeyEvent) {
         let serial = SERIAL_COUNTER.next_serial();
-        let time = Event::time_msec(&event);
+        let time = Event::time_msec(event);
         let key_state = event.state();
         let keyboard = self.keyboard.clone();
         // libinput sends no repeats, so any key change ends a held keybinding.
@@ -84,9 +84,9 @@ impl Rayon {
                     // VT switching must work even while locked.
                     let vt = handle.modified_sym().raw();
                     if (keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12).contains(&vt)
+                        && let Ok(n) = i32::try_from(vt - keysyms::KEY_XF86Switch_VT_1 + 1)
                     {
                         state.suppressed_keys.push(keycode);
-                        let n = (vt - keysyms::KEY_XF86Switch_VT_1 + 1) as i32;
                         return FilterResult::Intercept(Action::SwitchVt(n));
                     }
                     if state.lock.is_locked() {
@@ -133,7 +133,7 @@ impl Rayon {
         result
     }
 
-    fn on_pointer_motion_relative<I: InputBackend>(&mut self, event: I::PointerMotionEvent) {
+    fn on_pointer_motion_relative<I: InputBackend>(&mut self, event: &I::PointerMotionEvent) {
         let pointer = self.pointer.clone();
         let area = self.output_area().to_f64();
         let mut pos = pointer.current_location() + event.delta();
@@ -173,7 +173,7 @@ impl Rayon {
         });
     }
 
-    fn on_pointer_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
+    fn on_pointer_button<I: InputBackend>(&mut self, event: &I::PointerButtonEvent) {
         let serial = SERIAL_COUNTER.next_serial();
         let button = event.button_code();
         let state = event.state();
@@ -230,7 +230,7 @@ impl Rayon {
         });
     }
 
-    fn on_pointer_axis<I: InputBackend>(&mut self, event: I::PointerAxisEvent) {
+    fn on_pointer_axis<I: InputBackend>(&mut self, event: &I::PointerAxisEvent) {
         let source = event.source();
         let amount = |axis| {
             event
@@ -246,7 +246,9 @@ impl Rayon {
             if value != 0.0 {
                 frame = frame.value(axis, value * sign);
                 if let Some(discrete) = event.amount_v120(axis) {
-                    frame = frame.v120(axis, (discrete * sign) as i32);
+                    #[expect(clippy::cast_possible_truncation, reason = "v120 steps are whole")]
+                    let discrete = (discrete * sign) as i32;
+                    frame = frame.v120(axis, discrete);
                 }
             }
             if source == AxisSource::Finger && event.amount(axis) == Some(0.0) {
@@ -313,6 +315,10 @@ impl Rayon {
     }
 
     /// A timestamp for pointer events synthesized outside of an input event.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "timestamps wrap, as the kernel's do"
+    )]
     pub(crate) fn pointer_time(&self) -> u32 {
         self.start_time.elapsed().as_millis() as u32
     }
@@ -425,8 +431,8 @@ impl Rayon {
             return None;
         }
         let hit = self.space.element_under(pos).map(|(w, _)| w.clone());
-        let inner = config::RESIZE_HANDLE_SIZE as f64;
-        let outer = (config::BORDER_WIDTH + config::RESIZE_HANDLE_SIZE) as f64;
+        let inner = f64::from(config::RESIZE_HANDLE_SIZE);
+        let outer = f64::from(config::BORDER_WIDTH + config::RESIZE_HANDLE_SIZE);
 
         // Topmost first: a window's content hides the edges of windows below it.
         for window in self.space.elements().rev() {
@@ -507,7 +513,8 @@ impl Rayon {
             s.snap = None;
             s.saved_geometry.take()
         }) {
-            initial_location = Point::from((pos.x as i32 - saved.size.w / 2, pos.y as i32 - 10));
+            let pos = pos.to_i32_floor::<i32>();
+            initial_location = Point::from((pos.x - saved.size.w / 2, pos.y - 10));
             window.request_geometry(Rectangle::new(initial_location, saved.size), false);
             self.move_window(&window, initial_location);
         }
