@@ -2,7 +2,10 @@ use std::{cell::RefCell, ffi::OsString, process::Stdio, sync::Arc, time::Instant
 
 use smithay::{
     backend::renderer::element::solid::SolidColorBuffer,
-    desktop::{PopupManager, Space, Window, find_popup_root_surface, layer_map_for_output},
+    desktop::{
+        PopupManager, Space, Window, WindowSurface, find_popup_root_surface,
+        layer_map_for_output, space::SpaceElement,
+    },
     input::{
         Seat, SeatState,
         keyboard::{KeyboardHandle, Keycode, XkbConfig},
@@ -34,7 +37,7 @@ use smithay::{
         session_lock::{LockSurface, SessionLockManagerState},
         shell::{
             wlr_layer::WlrLayerShellState,
-            xdg::{XdgShellState, decoration::XdgDecorationState},
+            xdg::{XdgShellState, decoration::XdgDecorationState, dialog::XdgDialogState},
         },
         shm::ShmState,
         socket::ListeningSocketSource,
@@ -72,6 +75,7 @@ pub struct Rayon {
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
     pub xdg_decoration_state: XdgDecorationState,
+    pub xdg_dialog_state: XdgDialogState,
     pub layer_shell_state: WlrLayerShellState,
     pub session_lock_state: SessionLockManagerState,
     pub xwayland_shell_state: XWaylandShellState,
@@ -171,6 +175,7 @@ impl Rayon {
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
         let xdg_decoration_state = XdgDecorationState::new::<Self>(&dh);
+        let xdg_dialog_state = XdgDialogState::new::<Self>(&dh);
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
         let session_lock_state = SessionLockManagerState::new::<Self, _>(&dh, |_| true);
         let xwayland_shell_state = XWaylandShellState::new::<Self>(&dh);
@@ -214,6 +219,7 @@ impl Rayon {
             compositor_state,
             xdg_shell_state,
             xdg_decoration_state,
+            xdg_dialog_state,
             layer_shell_state,
             session_lock_state,
             xwayland_shell_state,
@@ -413,20 +419,101 @@ impl Rayon {
         self.sync_foreign_toplevels();
     }
 
-    /// Gives keyboard focus to `window`, raises it and marks it most recently used.
+    /// Gives keyboard focus to `window`, raises it (below its own dialogs) and marks it
+    /// most recently used. A modal dialog of `window` takes the focus in its place.
     pub fn focus_window(&mut self, window: &Window) {
-        self.space.raise_element(window, true);
+        self.raise_window(window);
+        let target = self
+            .modal_dialog_of(window)
+            .unwrap_or_else(|| window.clone());
+        // What `raise_element(.., true)` does, without restacking the target above its dialogs.
+        for w in self.space.elements() {
+            w.set_activate(w == &target);
+        }
+        let workspace = self.workspaces.current_mut();
+        workspace.touch(window);
+        workspace.touch(&target);
+        if !self.lock.is_locked() {
+            self.set_keyboard_focus(Some(target.into()));
+        }
+        // Raising the window may have covered a different window under the pointer.
+        self.refresh_pointer_focus(self.pointer_time());
+    }
+
+    /// Raises `window` to the top of the stack, then its dialogs above it.
+    fn raise_window(&mut self, window: &Window) {
+        self.space.raise_element(window, false);
+        self.raise_x11(window);
+        self.raise_dialogs_of(window);
+    }
+
+    fn raise_x11(&mut self, window: &Window) {
         if let Some(x) = window.x11_surface()
             && let Some(xwm) = self.xwm.as_mut()
         {
             let _ = xwm.raise_window(x);
         }
-        self.workspaces.current_mut().touch(window);
-        if !self.lock.is_locked() {
-            self.set_keyboard_focus(Some(window.clone().into()));
+    }
+
+    /// Raises the mapped dialogs of `window`, and theirs, above it, keeping their order.
+    fn raise_dialogs_of(&mut self, window: &Window) {
+        // Doubles as a guard against parent cycles, which X11 clients can create.
+        let mut raised = vec![window.clone()];
+        let mut next = 0;
+        while let Some(parent) = raised.get(next).cloned() {
+            next += 1;
+            let dialogs: Vec<_> = self
+                .space
+                .elements()
+                .filter(|w| !raised.contains(w) && self.parent_of(w).as_ref() == Some(&parent))
+                .cloned()
+                .collect();
+            for dialog in dialogs {
+                self.space.raise_element(&dialog, false);
+                self.raise_x11(&dialog);
+                raised.push(dialog);
+            }
         }
-        // Raising the window may have covered a different window under the pointer.
-        self.refresh_pointer_focus(self.pointer_time());
+    }
+
+    /// The mapped window `window` is a dialog of: its xdg parent, or the window
+    /// an X11 client named in `WM_TRANSIENT_FOR`.
+    fn parent_of(&self, window: &Window) -> Option<Window> {
+        match window.underlying_surface() {
+            WindowSurface::Wayland(t) => {
+                let parent = t.parent()?;
+                self.space
+                    .elements()
+                    .find(|w| w.wl_surface().as_deref() == Some(&parent))
+                    .cloned()
+            }
+            WindowSurface::X11(x) => {
+                let parent = x.is_transient_for()?;
+                self.space
+                    .elements()
+                    .find(|w| w.x11_surface().is_some_and(|p| p.window_id() == parent))
+                    .cloned()
+            }
+        }
+    }
+
+    /// The topmost modal dialog blocking `window`, following modal dialogs of dialogs.
+    fn modal_dialog_of(&self, window: &Window) -> Option<Window> {
+        let mut chain = vec![window.clone()];
+        while let Some(modal) = self
+            .space
+            .elements()
+            .rev()
+            .find(|w| {
+                w.with_state(|s| s.modal)
+                    && !chain.contains(w)
+                    && self.parent_of(w).as_ref() == chain.last()
+            })
+            .cloned()
+        {
+            chain.push(modal);
+        }
+        chain.pop().filter(|w| w != window)
     }
 
     /// Focuses the most recently used visible window on the current workspace, if any.
@@ -466,9 +553,21 @@ impl Rayon {
     }
 
     /// Moves a mapped window, keeping X11 clients informed of their position.
+    /// The window keeps its place in the stack.
     pub fn move_window(&mut self, window: &Window, loc: Point<i32, Logical>) {
         window.with_state(|s| s.location = loc);
+        // `map_element` puts the window on top, so raise what was above it again.
+        let above: Vec<_> = self
+            .space
+            .elements()
+            .skip_while(|w| *w != window)
+            .skip(1)
+            .cloned()
+            .collect();
         self.space.map_element(window.clone(), loc, false);
+        for w in &above {
+            self.space.raise_element(w, false);
+        }
         if let Some(x) = window.x11_surface() {
             let _ = x.configure(Rectangle::new(loc, window.geometry().size));
         }
@@ -492,6 +591,7 @@ impl Rayon {
             s.location
         });
         self.space.map_element(window.clone(), loc, false);
+        self.raise_dialogs_of(window);
         self.sync_foreign_toplevels();
     }
 

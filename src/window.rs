@@ -17,6 +17,9 @@ pub struct WindowState {
     /// Geometry to restore when leaving fullscreen. `Some` means the window is fullscreen.
     pub fullscreen_saved: Option<Rectangle<i32, Logical>>,
     pub minimized: bool,
+    /// Set through xdg-dialog: the window blocks input to its parent, which then
+    /// hands keyboard focus over to it.
+    pub modal: bool,
     /// Side the window was snapped to, if any.
     pub snap: Option<Direction>,
     /// Where the window was last mapped, so it can be restored after being

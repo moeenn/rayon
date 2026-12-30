@@ -1,5 +1,5 @@
 use smithay::{
-    delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_xdg_decoration, delegate_xdg_dialog, delegate_xdg_shell,
     desktop::{
         PopupKeyboardGrab, PopupKind, PopupPointerGrab, PopupUngrabStrategy, Window,
         find_popup_root_surface, get_popup_toplevel_coords,
@@ -17,7 +17,7 @@ use smithay::{
         seat::WaylandFocus,
         shell::xdg::{
             PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
-            decoration::XdgDecorationHandler,
+            decoration::XdgDecorationHandler, dialog::XdgDialogHandler,
         },
     },
 };
@@ -214,6 +214,16 @@ impl Rayon {
 }
 
 delegate_xdg_shell!(Rayon);
+
+impl XdgDialogHandler for Rayon {
+    fn modal_changed(&mut self, toplevel: ToplevelSurface, is_modal: bool) {
+        if let Some(window) = self.window_for_surface(toplevel.wl_surface()) {
+            window.with_state(|s| s.modal = is_modal);
+        }
+    }
+}
+
+delegate_xdg_dialog!(Rayon);
 
 impl XdgDecorationHandler for Rayon {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
