@@ -154,6 +154,15 @@ impl XdgShellHandler for Rayon {
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {
         if let Some(window) = self.window_for_surface(surface.wl_surface())
+            && self.pending_windows.contains(&window)
+        {
+            // Not mapped yet: configure the maximized size so its first frame has it.
+            let usable = self.usable_area();
+            surface.with_pending_state(|state| {
+                state.states.set(xdg_toplevel::State::Maximized);
+                state.size = Some(usable.size);
+            });
+        } else if let Some(window) = self.window_for_surface(surface.wl_surface())
             && !window.is_maximized()
         {
             self.toggle_maximize(&window);
@@ -165,6 +174,16 @@ impl XdgShellHandler for Rayon {
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
         if let Some(window) = self.window_for_surface(surface.wl_surface())
+            && self.pending_windows.contains(&window)
+        {
+            surface.with_pending_state(|state| {
+                state.states.unset(xdg_toplevel::State::Maximized);
+                state.size = None;
+            });
+            if surface.is_initial_configure_sent() {
+                surface.send_pending_configure();
+            }
+        } else if let Some(window) = self.window_for_surface(surface.wl_surface())
             && window.is_maximized()
         {
             self.toggle_maximize(&window);

@@ -3,8 +3,8 @@ use std::{cell::RefCell, ffi::OsString, process::Stdio, sync::Arc, time::Instant
 use smithay::{
     backend::renderer::element::solid::SolidColorBuffer,
     desktop::{
-        PopupManager, Space, Window, WindowSurface, find_popup_root_surface,
-        layer_map_for_output, space::SpaceElement,
+        PopupManager, Space, Window, WindowSurface, find_popup_root_surface, layer_map_for_output,
+        space::SpaceElement,
     },
     input::{
         Seat, SeatState,
@@ -23,7 +23,7 @@ use smithay::{
             protocol::wl_surface::WlSurface,
         },
     },
-    utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
         cursor_shape::CursorShapeManagerState,
@@ -58,6 +58,7 @@ use crate::{
         foreign_toplevel::ForeignToplevelState, gamma::GammaState, output_power::OutputPowerState,
         screencopy::PendingCopy,
     },
+    outline::Outline,
     render::{SwitcherCache, cursor::Cursors, shaders::Shaders, text::TextRenderer},
     spawn::{run, spawn},
     window::WindowExt,
@@ -108,6 +109,8 @@ pub struct Rayon {
     /// Timer repeating a held move/resize keybinding.
     pub key_repeat: Option<RegistrationToken>,
     pub workspace_indicator: Option<WorkspaceIndicator>,
+    /// Windows being moved or resized while `MOVE_SHOW_CONTENT` is off.
+    pub outlines: Vec<Outline>,
     pub lock: LockState,
     /// Last known usable area, to notice when layer-shell exclusive zones change.
     pub last_usable_area: Rectangle<i32, Logical>,
@@ -248,6 +251,7 @@ impl Rayon {
             suppressed_keys: Vec::new(),
             key_repeat: None,
             workspace_indicator: None,
+            outlines: Vec::new(),
             lock: LockState::Unlocked,
             last_usable_area: Rectangle::default(),
             xwm: None,
@@ -536,6 +540,17 @@ impl Rayon {
         }
     }
 
+    /// Where a window that was maximized before it first appeared goes when un-maximized:
+    /// two thirds of the usable area, centred.
+    pub fn default_restore_geometry(&self) -> Rectangle<i32, Logical> {
+        let area = self.usable_area();
+        let size = Size::from((area.size.w * 2 / 3, area.size.h * 2 / 3));
+        Rectangle::new(
+            area.loc + Point::from(((area.size.w - size.w) / 2, (area.size.h - size.h) / 2)),
+            size,
+        )
+    }
+
     /// Puts a freshly created window on screen, centred in the usable area.
     pub fn place_new_window(&mut self, window: &Window) {
         let area = self.usable_area();
@@ -599,6 +614,7 @@ impl Rayon {
     pub fn remove_window(&mut self, window: &Window) {
         let was_focused = self.focused_window().as_ref() == Some(window);
         self.pending_windows.retain(|w| w != window);
+        self.outlines.retain(|o| o.window != *window);
         self.workspaces.remove(window);
         self.space.unmap_elem(window);
         if let Some(switcher) = &mut self.switcher {

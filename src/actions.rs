@@ -3,7 +3,7 @@ use std::time::Duration;
 use smithay::{
     desktop::Window,
     reexports::calloop::timer::{TimeoutAction, Timer},
-    utils::{Point, Rectangle, Size},
+    utils::{Logical, Point, Rectangle, Size},
 };
 
 use crate::{
@@ -178,7 +178,7 @@ impl Rayon {
             }
             Action::ToggleMaximize => {
                 if let Some(w) = self.focused_window() {
-                    self.toggle_maximize(&w);
+                    self.toggle_maximize_with(&w, true);
                 }
             }
             Action::Minimize => {
@@ -241,20 +241,25 @@ impl Rayon {
     }
 
     pub fn toggle_maximize(&mut self, window: &Window) {
+        self.toggle_maximize_with(window, false);
+    }
+
+    /// `by_key`: triggered by a keybinding, so the change may be outlined first.
+    fn toggle_maximize_with(&mut self, window: &Window, by_key: bool) {
         if window.is_fullscreen() {
             return;
         }
         if let Some(saved) = window.with_state(|s| s.saved_geometry.take()) {
-            window.request_geometry(saved, false);
-            self.move_window(window, saved.loc);
+            self.set_geometry(window, saved, false, by_key);
         } else {
-            let Some(current) = self.space.element_geometry(window) else {
+            let Some(current) = self
+                .outline_rect(window)
+                .or_else(|| self.space.element_geometry(window))
+            else {
                 return;
             };
             window.with_state(|s| s.saved_geometry = Some(current));
-            let area = self.usable_area();
-            window.request_geometry(area, true);
-            self.move_window(window, area.loc);
+            self.set_geometry(window, self.usable_area(), true, by_key);
         }
         self.sync_foreign_toplevels();
     }
@@ -278,9 +283,14 @@ impl Rayon {
             return;
         };
         let geo = self.clear_maximized(&w);
+        let geo = self.outline_rect(&w).unwrap_or(geo);
         let (dx, dy) = dir.delta();
         let loc = geo.loc + Point::from((dx * MOVE_STEP, dy * MOVE_STEP));
-        self.move_window(&w, loc);
+        if config::MOVE_SHOW_CONTENT {
+            self.move_window(&w, loc);
+        } else {
+            self.show_outline(&w, Rectangle::new(loc, geo.size), false, true);
+        }
     }
 
     fn snap_focused(&mut self, dir: Direction) {
@@ -312,16 +322,14 @@ impl Rayon {
             && let Some(partner_area) = snapped_geometry(usable, opposite, true)
         {
             partner.with_state(|s| s.saved_geometry = None);
-            partner.request_geometry(partner_area, false);
-            self.move_window(&partner, partner_area.loc);
+            self.set_geometry(&partner, partner_area, false, true);
         }
         // Snapping replaces the maximized state; the new configure unsets it.
         w.with_state(|s| {
             s.saved_geometry = None;
             s.snap = Some(dir);
         });
-        w.request_geometry(area, false);
-        self.move_window(&w, area.loc);
+        self.set_geometry(&w, area, false, true);
         self.sync_foreign_toplevels();
     }
 
@@ -329,12 +337,34 @@ impl Rayon {
         let Some(w) = self.focused_window().filter(|w| !w.is_fullscreen()) else {
             return;
         };
-        let mut geo = self.clear_maximized(&w);
+        let geo = self.clear_maximized(&w);
+        let mut geo = self.outline_rect(&w).unwrap_or(geo);
         let (dx, dy) = dir.delta();
         let min = w.min_size();
         geo.size.w = (geo.size.w + dx * RESIZE_STEP).max(min.w);
         geo.size.h = (geo.size.h + dy * RESIZE_STEP).max(min.h);
-        w.request_geometry(geo, false);
+        if config::MOVE_SHOW_CONTENT {
+            w.request_geometry(geo, false);
+        } else {
+            self.show_outline(&w, geo, true, true);
+        }
+    }
+
+    /// Moves and resizes `window`. Changes made by a keybinding (`by_key`) are only
+    /// outlined until the keys are released when `MOVE_SHOW_CONTENT` is off.
+    fn set_geometry(
+        &mut self,
+        window: &Window,
+        geo: Rectangle<i32, Logical>,
+        maximized: bool,
+        by_key: bool,
+    ) {
+        if config::MOVE_SHOW_CONTENT || !by_key {
+            window.request_geometry(geo, maximized);
+            self.move_window(window, geo.loc);
+        } else {
+            self.show_outline(window, geo, true, true);
+        }
     }
 
     pub fn switch_workspace(&mut self, target: usize) {

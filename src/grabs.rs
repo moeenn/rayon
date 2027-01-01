@@ -14,7 +14,7 @@ use smithay::{
     xwayland::xwm,
 };
 
-use crate::{state::Rayon, window::WindowExt};
+use crate::{config, state::Rayon, window::WindowExt};
 
 /// The edges of a window being resized, using xdg-shell's bit values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,12 +238,19 @@ impl PointerGrab<Rayon> for MoveGrab {
         handle.motion(data, None, event);
         let delta = event.location - self.start_data.location;
         let location = (self.initial_location.to_f64() + delta).to_i32_round();
-        data.move_window(&self.window, location);
+        if config::MOVE_SHOW_CONTENT {
+            data.move_window(&self.window, location);
+        } else {
+            let rect = Rectangle::new(location, self.window.geometry().size);
+            data.show_outline(&self.window, rect, false, false);
+        }
     }
 
     forward_pointer_grab!();
 
-    fn unset(&mut self, _data: &mut Rayon) {}
+    fn unset(&mut self, data: &mut Rayon) {
+        data.finish_outline(&self.window);
+    }
 }
 
 /// Resizes a window from the grabbed edges until all buttons are released.
@@ -288,6 +295,10 @@ impl PointerGrab<Rayon> for ResizeGrab {
         }
 
         let loc = self.anchor.location(size);
+        if !config::MOVE_SHOW_CONTENT {
+            data.show_outline(&self.window, Rectangle::new(loc, size), true, false);
+            return;
+        }
         // X11 clients are positioned along with their size; Wayland ones are
         // moved as they commit the new size (see `Rayon::apply_resize_anchor`).
         if self.window.x11_surface().is_some() {
@@ -301,6 +312,13 @@ impl PointerGrab<Rayon> for ResizeGrab {
 
     fn unset(&mut self, data: &mut Rayon) {
         data.cursor_override = None;
+        // Apply the outline's geometry the same way `motion` does with content shown.
+        if let Some(outline) = data.take_outline(&self.window) {
+            if self.window.x11_surface().is_some() {
+                data.move_window(&self.window, outline.rect.loc);
+            }
+            self.window.request_geometry(outline.rect, false);
+        }
         self.window.set_resizing(false);
         self.window.with_state(|s| {
             if let Some(anchor) = &mut s.resize_anchor {

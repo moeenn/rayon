@@ -121,6 +121,7 @@ impl Rayon {
             self.switcher_finish();
         }
         self.update_workspace_indicator();
+        self.update_keyboard_outlines(modifier_mask(&keyboard.modifier_state()) != 0);
     }
 
     /// Runs a pointer operation that may call into a grab callback. Smithay holds the
@@ -519,6 +520,10 @@ impl Rayon {
             self.move_window(&window, initial_location);
         }
 
+        if !config::MOVE_SHOW_CONTENT {
+            let rect = Rectangle::new(initial_location, window.geometry().size);
+            self.show_outline(&window, rect, false, false);
+        }
         let grab = MoveGrab {
             start_data: GrabStartData {
                 focus: None,
@@ -547,6 +552,9 @@ impl Rayon {
         });
         window.set_resizing(true);
         self.cursor_override = Some(edges);
+        if !config::MOVE_SHOW_CONTENT {
+            self.show_outline(&window, initial, false, false);
+        }
 
         let pointer = self.pointer.clone();
         let grab = ResizeGrab {

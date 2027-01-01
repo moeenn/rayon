@@ -27,4 +27,4 @@ if [ -n "$missing" ]; then
     echo "    Related keybindings and startup commands will not work until they are installed."
 fi
 
-echo "==> Done. Pick \"Rayon\" in your login manager."
+echo "==> Done. Pick \"Rayon\" in your login manager, or run \`rayon\` from a TTY."

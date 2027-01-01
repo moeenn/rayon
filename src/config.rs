@@ -56,6 +56,13 @@ pub const WORKSPACE_INDICATOR_GAP: i32 = 6;
 /// Minimum time (ms) the indicator stays up; it also stays while the keys are held.
 pub const WORKSPACE_INDICATOR_TIMEOUT: u64 = 200;
 
+/// Move and resize windows live (with the pointer or keybindings, including snapping and
+/// maximizing). When false, the window stays put under an outline in `SWITCHER_SELECTED_BG`
+/// and only takes on the new geometry once the move ends.
+pub const MOVE_SHOW_CONTENT: bool = false;
+pub const MOVE_OUTLINE_BORDER_WIDTH: i32 = 2;
+pub const MOVE_OUTLINE_FILL_ALPHA: f32 = 0.3;
+
 pub const STARTUP_COMMANDS: &[&str] = &[
     "swaybg -i ~/Pictures/wall -m fill >/dev/null 2>&1",
     "gammastep -O 5000",

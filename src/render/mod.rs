@@ -129,7 +129,7 @@ fn shadow_area(frame: Rectangle<i32, Logical>, size: i32) -> Rectangle<i32, Logi
     )
 }
 
-fn rounded_rect(
+pub fn rounded_rect(
     shaders: &Shaders,
     area: Rectangle<i32, Logical>,
     color: [f32; 4],
@@ -302,6 +302,10 @@ impl Rayon {
         Self::layer_elements(renderer, output, Layer::Overlay, scale, &mut elements);
         if !fullscreen_on_top {
             Self::layer_elements(renderer, output, Layer::Top, scale, &mut elements);
+        }
+
+        for outline in &self.outlines {
+            outline.push(&mut elements);
         }
 
         let focused = self.focused_window();

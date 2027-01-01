@@ -19,7 +19,10 @@ use smithay::{
     xwayland::XWaylandClientData,
 };
 
-use crate::state::{ClientState, Rayon};
+use crate::{
+    state::{ClientState, Rayon},
+    window::WindowExt,
+};
 
 impl CompositorHandler for Rayon {
     fn compositor_state(&mut self) -> &mut CompositorState {
@@ -85,6 +88,14 @@ impl Rayon {
         });
 
         if !initial_configure_sent {
+            // New windows are focused as soon as they are placed, and must fit the usable
+            // area; saying so up front lets the client draw its first frame in its final
+            // state instead of redrawing right after appearing.
+            let usable = self.usable_area();
+            toplevel.with_pending_state(|state| {
+                state.states.set(xdg_toplevel::State::Activated);
+                state.bounds = Some(usable.size);
+            });
             toplevel.send_configure();
             return;
         }
@@ -95,6 +106,15 @@ impl Rayon {
             let window = self.pending_windows.remove(idx);
             let wants_fullscreen = toplevel
                 .with_pending_state(|state| state.states.contains(xdg_toplevel::State::Fullscreen));
+            // Maximized before mapping (see `maximize_request`): it already has the size.
+            if toplevel
+                .current_state()
+                .states
+                .contains(xdg_toplevel::State::Maximized)
+            {
+                let restore = self.default_restore_geometry();
+                window.with_state(|s| s.saved_geometry = Some(restore));
+            }
             self.place_new_window(&window);
             if wants_fullscreen {
                 self.set_fullscreen(&window, true);
